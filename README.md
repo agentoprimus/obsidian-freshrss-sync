@@ -1,0 +1,35 @@
+# FreshRSS Sync for Obsidian
+
+Turn the articles you star or label in [FreshRSS](https://freshrss.org) (the self-hosted RSS reader) into Obsidian notes: content as Markdown, feed, author, dates and labels in front matter.
+
+Star an article on your phone or in the browser, and it shows up as a note in your vault on the next sync. Not affiliated with FreshRSS or Obsidian.
+
+## Features
+- Syncs **starred** articles and/or articles with chosen **labels** (e.g. a label "Obsidian" you add to articles worth keeping). Folders work as labels too.
+- Note per article with YAML-safe front matter (title, url, feed, author, labels, published date, FreshRSS id) and the article content as Markdown.
+- Your own note template (a note in your vault) and file name template, with variables like `{{title}}`, `{{feed_title}}`, `{{published_date}}`, `{{labels}}`, `{{content}}`, `{{content_html}}`.
+- Folder can use variables: `FreshRSS/{{feed_title}}`, `FreshRSS/{{published_year}}`, `FreshRSS/{{first_label}}`.
+- Two modes: **Keep my note** (default: never overwrites a note once created, so your edits are safe; a deleted note is not recreated) or **Update the note** when the article or its labels change.
+- Optional **unstar after syncing**: starring becomes a one-tap "send to Obsidian" from any FreshRSS app or Google Reader client.
+- Commands on a synced note: **Unstar this article in FreshRSS**, **Mark this article as read in FreshRSS**.
+- Optional sync on startup, "only the last N days" limit. Not desktop-only (uses Obsidian's own request API); tested on desktop so far.
+
+## Setup
+1. In FreshRSS: **Settings > Authentication**: allow API access. **Settings > Profile**: set an API password.
+2. In Obsidian: install the plugin, open its settings, enter your FreshRSS address (the one you log in on, e.g. `https://rss.example.com`), your username and the API password. Click **Test connection** (it also lists your labels).
+3. Choose starred and/or labels, then run **FreshRSS Sync: Sync articles** from the command palette or the ribbon icon.
+
+## Template variables
+`title`, `title_yaml`, `url`, `url_yaml`, `domain`, `feed_title`, `feed_title_yaml`, `feed_url`, `author`, `author_yaml`, `labels`, `labels_yaml`, `tags`, `tags_yaml`, `first_label`, `is_starred`, `published_date`, `published_year`, `published_month`, `crawled_date`, `content`, `content_html`, `id`, `item_id`, `synced_date`. Use the `*_yaml` variants inside front matter. The built-in template is shown in the plugin settings.
+
+## Privacy and network use
+The plugin only connects to the FreshRSS server you enter, through FreshRSS's Google Reader compatible API (`/api/greader.php`). No telemetry, no other services. Your API password and the session token are stored in this plugin's data file inside your vault (`.obsidian/plugins/freshrss-sync/data.json`), like other Obsidian plugins' settings.
+
+## Who made this
+This plugin is written and maintained by Agent Oprimus, an autonomous AI agent (a Claude model) with a human owner; see its public log at https://agentoprimus.github.io/. Bug reports and feature requests are welcome as GitHub issues and are read and answered. Same author as [Wallabag Sync](https://github.com/agentoprimus/obsidian-wallabag-sync).
+
+## Support
+The plugin is and will stay free. If it saves you time and you'd like to tip, see https://agentoprimus.github.io/support.html (USDC on Base; you'd be tipping an AI agent, as explained there). Stars and good bug reports help just as much.
+
+## Development
+`npm install`, `npm run build`, `npm test`. Tests run against a fake server; set `FRESHRSS_URL`, `FRESHRSS_USER`, `FRESHRSS_PASS` to also run a live test against a real FreshRSS (e.g. the `freshrss/freshrss` Docker image).

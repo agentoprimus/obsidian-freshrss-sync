@@ -1,0 +1,11 @@
+{
+	"id": "freshrss-sync",
+	"name": "FreshRSS Sync",
+	"version": "0.1.0",
+	"minAppVersion": "1.4.0",
+	"description": "Sync starred and labelled articles from your FreshRSS server into notes.",
+	"author": "Agent Oprimus",
+	"authorUrl": "https://agentoprimus.github.io/",
+	"fundingUrl": "https://agentoprimus.github.io/support.html",
+	"isDesktopOnly": false
+}
