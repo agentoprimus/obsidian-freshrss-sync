@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { FreshRSSClient, FreshRSSError, labelStream, shortId, STARRED } from '../src/core/api';
-import { itemLabels, itemVariables, noteFileName, noteText } from '../src/core/note';
+import { cleanAuthor, itemLabels, itemVariables, noteFileName, noteText } from '../src/core/note';
 import { itemFolder, mergeItems, parseList, syncItems, type SyncedRecord, type VaultPort } from '../src/core/sync';
 import type { GReaderItem, HttpFn } from '../src/core/types';
 
@@ -67,6 +67,12 @@ test('mergeItems dedupes across streams', () => {
 	const m = mergeItems([[a], [a, b]]);
 	assert.equal(m.length, 2);
 	assert.equal(shortId(m[0].id), '00000000000000ff');
+});
+
+test('cleanAuthor keeps the name from RSS email form', () => {
+	assert.equal(cleanAuthor('demo@example.com (Ada Demo)'), 'Ada Demo');
+	assert.equal(cleanAuthor('Ann'), 'Ann');
+	assert.equal(cleanAuthor(undefined), '');
 });
 
 test('parseList keeps case', () => {

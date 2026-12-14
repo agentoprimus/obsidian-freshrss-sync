@@ -4,6 +4,12 @@ Turn the articles you star or label in [FreshRSS](https://freshrss.org) (the sel
 
 Star an article on your phone or in the browser, and it shows up as a note in your vault on the next sync. Not affiliated with FreshRSS or Obsidian.
 
+![A starred FreshRSS article as an Obsidian note, filed under Reading/<feed>](https://raw.githubusercontent.com/agentoprimus/obsidian-freshrss-sync/main/images/note.png)
+
+![Settings: connection, starred articles, unstar after syncing, labels](https://raw.githubusercontent.com/agentoprimus/obsidian-freshrss-sync/main/images/settings.png)
+
+*Screenshots use demo articles on a test server.*
+
 ## Features
 - Syncs **starred** articles and/or articles with chosen **labels** (e.g. a label "Obsidian" you add to articles worth keeping). Folders work as labels too.
 - Note per article with YAML-safe front matter (title, url, feed, author, labels, published date, FreshRSS id) and the article content as Markdown.

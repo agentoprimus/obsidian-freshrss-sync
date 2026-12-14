@@ -23,6 +23,13 @@ freshrss_id: "{{id}}"
 
 export const DEFAULT_FILENAME_TEMPLATE = '{{title}}';
 
+/** RSS 2.0 authors often look like "mail@example.com (Jane Doe)": keep the name. */
+export function cleanAuthor(a?: string): string {
+	const s = (a ?? '').trim();
+	const m = /^\S+@\S+\s+\((.+)\)$/.exec(s);
+	return (m?.[1] ?? s).trim();
+}
+
 const dateFromSec = (s?: number) => (s ? new Date(s * 1000).toISOString().slice(0, 10) : '');
 const dateFromMs = (ms?: string) => (ms && /^\d+$/.test(ms) ? new Date(Number(ms)).toISOString().slice(0, 10) : '');
 
@@ -53,8 +60,8 @@ export function itemVariables(item: GReaderItem, htmlToMd: HtmlToMarkdown, tagPr
 		feed_title: feedTitle,
 		feed_title_yaml: yamlString(feedTitle),
 		feed_url: item.origin?.htmlUrl ?? '',
-		author: item.author ?? '',
-		author_yaml: yamlString(item.author ?? ''),
+		author: cleanAuthor(item.author),
+		author_yaml: yamlString(cleanAuthor(item.author)),
 		labels: labels.join(', '),
 		labels_yaml: yamlList(labels),
 		tags: tags.map((t) => '#' + t).join(' '),
