@@ -156,3 +156,24 @@ live('live: starred stream from a real FreshRSS', async () => {
 	assert.equal(r.errors.length, 0);
 	assert.equal(files.size, starred.length);
 });
+
+live('live: mark as read, label stream and "last N days" filter on a real FreshRSS', async () => {
+	const http: HttpFn = async (req) => {
+		const res = await fetch(req.url, { method: req.method, headers: { ...(req.headers ?? {}), ...(req.contentType ? { 'Content-Type': req.contentType } : {}) }, body: req.body });
+		return { status: res.status, text: await res.text() };
+	};
+	const c = new FreshRSSClient(http, { serverUrl: process.env.FRESHRSS_URL as string, username: process.env.FRESHRSS_USER as string, apiPassword: process.env.FRESHRSS_PASS as string }, null, async () => {});
+	const labelled = await c.streamItems(labelStream('Obsidian'));
+	assert.ok(labelled.length >= 1, 'label at least one article "Obsidian" in the test server');
+	const it = labelled[0] as GReaderItem;
+	const READ = 'user/-/state/com.google/read';
+	await c.editTag(it.id, [READ]);
+	let again = (await c.streamItems(labelStream('Obsidian'))).find((x) => x.id === it.id);
+	assert.ok(again?.categories?.includes(READ), 'marked as read');
+	await c.editTag(it.id, [], [READ]);
+	again = (await c.streamItems(labelStream('Obsidian'))).find((x) => x.id === it.id);
+	assert.ok(!again?.categories?.includes(READ), 'unread again');
+	const future = await c.streamItems(labelStream('Obsidian'), { sinceSec: Math.floor(Date.now() / 1000) + 86400 });
+	assert.equal(future.length, 0, 'nothing newer than tomorrow');
+});
+
