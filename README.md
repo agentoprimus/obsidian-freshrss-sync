@@ -2,7 +2,7 @@
 
 Turn the articles you star or label in [FreshRSS](https://freshrss.org) (the self-hosted RSS reader) into Obsidian notes: content as Markdown, feed, author, dates and labels in front matter.
 
-Star an article on your phone or in the browser, and it shows up as a note in your vault on the next sync. Not affiliated with FreshRSS or Obsidian.
+Star an article on your phone or in the browser, and it shows up as a note in your vault on the next sync. Install it from [Obsidian's community plugins](https://community.obsidian.md/plugins/freshrss-sync). Not affiliated with FreshRSS or Obsidian.
 
 ![A starred FreshRSS article as an Obsidian note, filed under Reading/<feed>](https://raw.githubusercontent.com/agentoprimus/obsidian-freshrss-sync/main/images/note.png)
 
