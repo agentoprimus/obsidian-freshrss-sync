@@ -1,4 +1,4 @@
-import { App, PluginSettingTab, Setting, SettingDefinitionItem } from 'obsidian';
+import { App, PluginSettingTab, Setting, SettingDefinitionItem, requireApiVersion } from 'obsidian';
 import type FreshRSSSyncPlugin from './main';
 import type { SyncedRecord, UpdateMode } from './core/sync';
 import { DEFAULT_FILENAME_TEMPLATE, DEFAULT_NOTE_TEMPLATE } from './core/note';
@@ -100,7 +100,7 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 				{ name: 'Forget synced articles', desc: forgetDesc(), render: (st) => st
 					.addButton((b) => {
 						b.setButtonText('Forget');
-						if ('setDestructive' in b && typeof b.setDestructive === 'function') b.setDestructive(); else b.setWarning();
+						if (requireApiVersion('1.13.0')) b.setDestructive(); else b.setWarning();
 						b.onClick(async () => { s.synced = {}; await save(); st.setDesc(forgetDesc()); });
 					}) },
 			] },
