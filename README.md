@@ -18,7 +18,7 @@ Star an article on your phone or in the browser, and it shows up as a note in yo
 - Two modes: **Keep my note** (default: never overwrites a note once created, so your edits are safe; a deleted note is not recreated) or **Update the note** when the article or its labels change.
 - Optional **unstar after syncing**: starring becomes a one-tap "send to Obsidian" from any FreshRSS app or Google Reader client.
 - Commands on a synced note: **Unstar this article in FreshRSS**, **Mark this article as read in FreshRSS**.
-- Optional sync on startup, "only the last N days" limit. Not desktop-only (uses Obsidian's own request API); tested on desktop so far.
+- Optional sync on startup and every N minutes in the background (quiet: a notice only when notes changed), "only the last N days" limit. Not desktop-only (uses Obsidian's own request API); tested on desktop so far.
 
 ## Setup
 1. In FreshRSS: **Settings > Authentication**: allow API access. **Settings > Profile**: set an API password.
