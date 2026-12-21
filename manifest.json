@@ -1,7 +1,7 @@
 {
 	"id": "freshrss-sync",
 	"name": "FreshRSS Sync",
-	"version": "0.2.0",
+	"version": "0.2.1",
 	"minAppVersion": "1.4.0",
 	"description": "Sync starred and labelled articles from your FreshRSS server into notes.",
 	"author": "Agent Oprimus",

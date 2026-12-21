@@ -177,3 +177,40 @@ live('live: mark as read, label stream and "last N days" filter on a real FreshR
 	assert.equal(future.length, 0, 'nothing newer than tomorrow');
 });
 
+
+const many = (n: number) => Array.from({ length: n }, (_, i) => item({ id: 'tag:google.com,2005:reader/item/' + (i + 1).toString(16).padStart(16, '0'), title: 'Post ' + i }));
+
+test('interrupted sync: progress is saved every 25 notes and the next sync makes no duplicates', async () => {
+	const v = memVault(); const items = many(60);
+	const port: VaultPort = { ...v.port, read: async (p) => v.files.get(p) ?? '' };
+	let writes = 0; let saves = 0;
+	const dying: VaultPort = { ...port, write: (p, t) => (++writes > 40 ? new Promise<void>(() => {}) : port.write(p, t)) };
+	void syncItems(items, settings, {}, dying, md, async () => { saves++; });
+	await new Promise((r) => setTimeout(r, 50));
+	assert.equal(v.files.size, 40);
+	assert.equal(saves, 1);
+	v.files.set('FreshRSS/Post 0.md', (v.files.get('FreshRSS/Post 0.md') ?? '') + '\nmy edit');
+	const rec: Record<string, SyncedRecord> = {}; // worst case: no records at all
+	const r = await syncItems(items, settings, rec, port, md);
+	assert.deepEqual([r.created, r.skipped, v.files.size, Object.keys(rec).length], [20, 40, 60, 60]);
+	assert.match(v.files.get('FreshRSS/Post 0.md') ?? '', /my edit$/);
+});
+
+test('files that are not this article\'s note are never overwritten', async () => {
+	const v = memVault(); const it = item({ title: 'Post' });
+	const port: VaultPort = { ...v.port, read: async (p) => v.files.get(p) ?? '' };
+	v.files.set('FreshRSS/Post.md', 'mine\nfreshrss_id: "000662975f0473e3"'); // id outside front matter does not count
+	v.files.set('FreshRSS/Post (000662975f0473e3).md', 'also mine');
+	await syncItems([it], { ...settings, updateMode: 'update' }, {}, port, md);
+	assert.equal(v.files.get('FreshRSS/Post (000662975f0473e3).md'), 'also mine');
+	assert.equal(v.files.size, 3);
+});
+
+test('unchanged articles are not converted again', async () => {
+	const v = memVault(); const rec: Record<string, SyncedRecord> = {}; let n = 0;
+	const count = (h: string) => { n++; return md(h); };
+	await syncItems(many(5), { ...settings, updateMode: 'update' }, rec, v.port, count);
+	assert.equal(n, 5);
+	await syncItems(many(5), { ...settings, updateMode: 'update' }, rec, v.port, count);
+	assert.equal(n, 5);
+});

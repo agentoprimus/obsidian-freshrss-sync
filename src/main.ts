@@ -82,6 +82,10 @@ export default class FreshRSSSyncPlugin extends Plugin {
 				}
 			},
 			exists: async (p) => !!vault.getAbstractFileByPath(normalizePath(p)),
+			read: async (p) => {
+				const f = vault.getAbstractFileByPath(normalizePath(p));
+				return f instanceof TFile ? vault.cachedRead(f) : '';
+			},
 			write: async (p, text) => {
 				const path = normalizePath(p);
 				const f = vault.getAbstractFileByPath(path);
@@ -121,12 +125,22 @@ export default class FreshRSSSyncPlugin extends Plugin {
 		return true;
 	}
 
+	/** Save progress during a long sync, at most every 30 s: Obsidian empties data.json before rewriting it, so if the app is
+	 * killed at that moment the settings are lost. Frequent saves would make that likely. */
+	private lastCheckpoint = 0;
+	private async checkpoint() {
+		if (Date.now() - this.lastCheckpoint < 30000) return;
+		this.lastCheckpoint = Date.now();
+		await this.saveSettings();
+	}
+
 	async sync(quiet = false) {
 		if (this.running) { if (!quiet) new Notice('FreshRSS: a sync is already running.'); return; }
 		const s = this.settings;
 		const streams = [...(s.syncStarred ? [STARRED] : []), ...parseList(s.labels).map(labelStream)];
 		if (!streams.length) { if (!quiet) new Notice('FreshRSS: nothing to sync. Turn on starred articles or enter labels in the settings.'); return; }
 		this.running = true;
+		this.lastCheckpoint = Date.now();
 		const notice = quiet ? null : new Notice('FreshRSS: syncing…', 0);
 		try {
 			const client = this.client();
@@ -136,7 +150,7 @@ export default class FreshRSSSyncPlugin extends Plugin {
 			const r = await syncItems(mergeItems(lists), {
 				folder: s.folder, updateMode: s.updateMode, fileNameTemplate: s.fileNameTemplate,
 				noteTemplate: await this.noteTemplate(), tagPrefix: s.tagPrefix,
-			}, s.synced, this.vaultPort(), htmlToMarkdown);
+			}, s.synced, this.vaultPort(), htmlToMarkdown, () => this.checkpoint());
 			await this.saveSettings();
 			let unstarred = 0;
 			if (s.syncStarred && s.unstarAfterSync) {

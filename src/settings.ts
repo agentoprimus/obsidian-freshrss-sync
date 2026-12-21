@@ -55,7 +55,7 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 	private sections(): Section[] {
 		const s = this.plugin.settings;
 		const save = async () => this.plugin.saveSettings();
-		const forgetDesc = () => `The plugin remembers ${Object.keys(s.synced).length} synced articles. Forgetting them makes the next sync treat every article as new (existing notes with the same name get an id suffix instead of being overwritten).`;
+		const forgetDesc = () => `The plugin remembers ${Object.keys(s.synced).length} synced articles. Forgetting them makes the next sync check every article again: notes that are still in place are recognised, and deleted ones are created again.`;
 		return [
 			{ heading: 'Connection', rows: [
 				{ name: 'API access', desc: 'In FreshRSS, allow API access (Settings > Authentication) and set an API password (Settings > Profile). ' +
