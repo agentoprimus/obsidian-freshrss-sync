@@ -15,9 +15,12 @@ Star an article on your phone or in the browser, and it shows up as a note in yo
 - Note per article with YAML-safe front matter (title, url, feed, author, labels, published date, FreshRSS id) and the article content as Markdown.
 - Your own note template (a note in your vault) and file name template, with variables like `{{title}}`, `{{feed_title}}`, `{{published_date}}`, `{{labels}}`, `{{content}}`, `{{content_html}}`.
 - Folder can use variables: `FreshRSS/{{feed_title}}`, `FreshRSS/{{published_year}}`, `FreshRSS/{{first_label}}`.
-- Two modes: **Keep my note** (default: never overwrites a note once created, so your edits are safe; a deleted note is not recreated) or **Update the note** when the article or its labels change.
-- Safe to interrupt: if Obsidian closes in the middle of a large sync, the next one carries on and recognises the notes it already wrote by `freshrss_id` in their properties (keep that line if you use your own template).
-- Optional **unstar after syncing**: starring becomes a one-tap "send to Obsidian" from any FreshRSS app or Google Reader client.
+- Two modes: **Keep my note** (default: a note is created once and not changed afterwards) or **Update the note** when the article or its labels change.
+- **Your edits are safe in both modes.** Once you change a note, the plugin leaves its text alone and tells you when the article has changed in FreshRSS. To take over the new version, run **Discard my edits and update this note from FreshRSS** on that note. (Versions before 0.4.0 did overwrite edited notes in "Update the note" mode.)
+- Move or rename notes as you like. Notes you delete are not created again, unless you use **Check everything again** in the settings.
+- If you sync your vault between devices, sync the plugin settings too (`data.json`, see Privacy below); otherwise a note updated on one device can look edited on another and is then left alone.
+- Safe to interrupt: if Obsidian closes in the middle of a large sync, the next one carries on and recognises the notes it already wrote by `freshrss_id` in their properties (keep the line `freshrss_id: "{{id}}"`, with the quotes, if you use your own template).
+- Optional **unstar after syncing**: starring becomes a one-tap "send to Obsidian" from any FreshRSS app or Google Reader client. An article keeps its star if you deleted its note.
 - Commands on a synced note: **Unstar this article in FreshRSS**, **Mark this article as read in FreshRSS**.
 - Optional sync on startup and every N minutes in the background (quiet: a notice only when notes changed), "only the last N days" limit. Not desktop-only (uses Obsidian's own request API); tested on desktop so far.
 

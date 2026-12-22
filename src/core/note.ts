@@ -83,7 +83,11 @@ export function noteFileName(vars: Record<string, string>, fileNameTemplate: str
 }
 
 export function noteText(vars: Record<string, string>, noteTemplate: string): string {
-	return renderTemplate(noteTemplate || DEFAULT_NOTE_TEMPLATE, vars).replace(/\n{3,}/g, '\n\n');
+	// Collapse the gaps empty variables leave behind, but not blank lines inside code blocks.
+	return renderTemplate(noteTemplate || DEFAULT_NOTE_TEMPLATE, vars)
+		.split(/(^(?:```|~~~)[^\n]*\n[\s\S]*?^(?:```|~~~)[ \t]*$)/m)
+		.map((part, i) => (i % 2 ? part : part.replace(/\n{3,}/g, '\n\n')))
+		.join('');
 }
 
 /** Cheap change detector for "update the note" mode: content, title and labels. */

@@ -1,8 +1,8 @@
 // Sync engine, independent of Obsidian: decides which items become/update notes.
 import type { GReaderItem } from './types';
 import { shortId } from './api';
-import { itemFingerprint, itemVariables, noteFileName, noteText, type HtmlToMarkdown } from './note';
-import { renderTemplate, sanitizeFileName } from './text';
+import { itemFingerprint, itemLabels, itemVariables, noteFileName, noteText, type HtmlToMarkdown } from './note';
+import { hashText, renderTemplate, sameText, sanitizeFileName } from './text';
 
 export type UpdateMode = 'create-once' | 'update';
 
@@ -14,24 +14,35 @@ export interface SyncSettings {
 	tagPrefix: string;
 }
 
-/** What the plugin remembers per synced item (kept in plugin data). */
+/** What the plugin remembers per synced item (kept in plugin data). Fields marked optional are missing in records written before 0.4.0. */
 export interface SyncedRecord {
-	path: string;
+	path: string; // '' after the user deleted the note: never recreated
 	fp: string; // fingerprint of the item when the note was last written
+	signature?: string; // fp + output settings: changes when either changes
+	hash?: string; // hash of the text we last wrote; a different text on disk means the user edited the note
+	kept?: string; // signature of the change we did not apply because the user edited the note
+	text?: boolean; // the note has the article text
 }
 
 export interface VaultPort {
-	ensureFolder(path: string): Promise<void>;
-	exists(path: string): Promise<boolean>;
-	write(path: string, text: string): Promise<void>; // create or overwrite
-	read?(path: string): Promise<string>; // to recognise a note this plugin wrote earlier
+	ensureFolder(path: string): Promise<string>; // returns the folder's real path (its case can differ on macOS and Windows)
+	exists(path: string): Promise<boolean>; // is the name taken? (on macOS and Windows also when only the case differs)
+	isNote(path: string): boolean; // exactly this path is a file in the vault
+	create(path: string, text: string): Promise<void>;
+	/** Replace the text only if the current text still has this hash; false = it changed in the meantime. */
+	replace(path: string, text: string, expectedHash: string): Promise<boolean>;
+	read(path: string): Promise<string>;
+	/** Path of a note anywhere in the vault with this freshrss_id. Its url must be one of urls, if it has one. */
+	findNote?(id: string, urls: string[]): Promise<string | null>;
 }
 
 export interface SyncResult {
 	created: number;
 	updated: number;
 	skipped: number;
+	kept: number; // changed in FreshRSS, but the user edited the note
 	errors: string[];
+	failed: string[]; // short ids of the articles in errors
 }
 
 /** Parse a comma-separated list from settings (labels keep their case: FreshRSS labels are case-sensitive). */
@@ -60,14 +71,31 @@ function joinPath(folder: string, name: string): string {
 	return f ? `${f}/${name}` : name;
 }
 
-/** True if the note's front matter says it belongs to this article (the default template writes freshrss_id). */
-export function ownsNote(text: string, id: string): boolean {
+/** Short stable hash (djb2) of the settings that change a note's text. */
+export function outputKey(s: Pick<SyncSettings, 'noteTemplate' | 'tagPrefix'>): string {
+	const str = `${s.noteTemplate}\u0000${s.tagPrefix}`;
+	let h = 5381;
+	for (let i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) >>> 0;
+	return h.toString(36);
+}
+
+/** Values the url property of this item's note can have. */
+export function itemUrls(it: GReaderItem): string[] {
+	return [...(it.canonical ?? []), ...(it.alternate ?? [])].map((l) => l.href).filter(Boolean);
+}
+
+/** Our note for this article? Looks only at the front matter. Ids are times in microseconds, so clashes are very unlikely. */
+export function ownsNote(text: string, id: string, urls: string[], needUrl = false): boolean {
 	const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '';
-	const m = /^freshrss_id:[ \t]*["']?([^"'\s]+)["']?[ \t]*$/m.exec(fm);
-	return m?.[1] === id;
+	if (/^freshrss_id:[ \t]*["']?([^"'\s]+)["']?[ \t]*$/m.exec(fm)?.[1] !== id) return false;
+	const u = /^url:[ \t]*(\S.*?)[ \t]*$/m.exec(fm)?.[1];
+	if (!needUrl) return true;
+	if (u === undefined) return false;
+	return urls.some((x) => u.replace(/^(["'])(.*)\1$/, '$2') === x || u === JSON.stringify(x));
 }
 
 const CHECKPOINT_EVERY = 25;
+const MARK = '\u0001';
 
 export async function syncItems(
 	items: GReaderItem[],
@@ -75,50 +103,113 @@ export async function syncItems(
 	synced: Record<string, SyncedRecord>,
 	vault: VaultPort,
 	htmlToMd: HtmlToMarkdown,
-	onCheckpoint?: () => Promise<void> // called every 25 changes, so an interrupted sync keeps its records
+	onCheckpoint?: () => Promise<void>, // called every 25 changes, so an interrupted sync keeps its records
+	cancelled?: () => boolean, // the plugin was switched off
+	discardEditsIn?: string // the user asked to replace this note, edits included; items must hold only its article
 ): Promise<SyncResult> {
-	const r: SyncResult = { created: 0, updated: 0, skipped: 0, errors: [] };
+	const r: SyncResult = { created: 0, updated: 0, skipped: 0, kept: 0, errors: [], failed: [] };
 	const templated = settings.folder.includes('{{');
-	if (!templated) await vault.ensureFolder(settings.folder);
+	const force = discardEditsIn !== undefined;
+	const keep = settings.updateMode === 'create-once';
+	const fixedFolder = templated || force ? '' : await vault.ensureFolder(settings.folder);
+	const outKey = outputKey(settings);
 	let changed = 0;
+	const checkpoint = async () => { if (onCheckpoint && ++changed % CHECKPOINT_EVERY === 0) await onCheckpoint(); };
 	for (const it of items) {
+		if (cancelled?.()) break;
 		try {
-			const key = shortId(it.id);
-			let prev = synced[key];
-			const fp = itemFingerprint(it);
-			if (prev && (settings.updateMode === 'create-once' || prev.fp === fp)) {
-				r.skipped++; // keeps the user's edits; a deleted note is not recreated
-				continue;
+			const key = shortId(it.id), urls = itemUrls(it);
+			let prev: SyncedRecord | undefined = synced[key];
+			if (force) {
+				// Only a note that certainly belongs to this article: the one we recorded, or one with the same id and url.
+				if (prev?.path !== discardEditsIn && !ownsNote(await vault.read(discardEditsIn), key, urls, true)) {
+					throw new Error('this note does not belong to that article, so it was not changed');
+				}
+				prev = { ...prev, path: discardEditsIn, fp: '' };
+			}
+			if (prev && (!prev.path || !vault.isNote(prev.path))) {
+				// Deleted or moved, maybe while Obsidian was closed (or the note has not arrived from another device yet).
+				const found = await vault.findNote?.(key, urls);
+				if (!found) { r.skipped++; continue; }
+				prev = synced[key] = { ...prev, path: found };
+			}
+			if (prev && keep && !force) { r.skipped++; continue; } // keeps the user's edits, needs no reading
+			const fp = itemFingerprint(it), sig = `${fp}|${outKey}`;
+			let current = '', edited = false;
+			if (prev) {
+				if (!force && !prev.kept && prev.signature === sig && prev.hash) { r.skipped++; continue; }
+				current = await vault.read(prev.path);
+				edited = !!prev.hash && hashText(current) !== prev.hash;
+				if (!force && prev.kept === sig && (edited || !prev.hash)) { r.skipped++; continue; } // left alone before
 			}
 			const vars = itemVariables(it, htmlToMd, settings.tagPrefix); // converts the HTML: only for notes we may write
-			const folder = templated ? itemFolder(settings.folder, vars) : settings.folder;
-			if (templated && !prev) await vault.ensureFolder(folder);
+			if (prev?.text && !vars.content) {
+				if (force) throw new Error('FreshRSS no longer has the article text, and it would be lost, so the note was not changed');
+				r.skipped++;
+				continue;
+			}
 			let path = prev?.path ?? '';
 			if (!prev) {
-				// Never overwrite a file we don't know. Adopt it if it is our note for this article (after an interrupted
-				// sync or "Forget"), otherwise pick a free name (another article with the same title).
-				const want = joinPath(folder, noteFileName(vars, settings.fileNameTemplate));
-				path = want;
-				for (let n = 1; await vault.exists(path); n++) {
-					if (vault.read && ownsNote(await vault.read(path), key)) {
-						prev = { path, fp: '' };
-						break;
+				const found = await vault.findNote?.(key, urls); // e.g. after "Start over": the note may have been moved or renamed
+				if (found) { path = found; prev = { path, fp: '' }; }
+				else {
+					if (cancelled?.()) break;
+					const folder = templated ? await vault.ensureFolder(itemFolder(settings.folder, vars)) : fixedFolder;
+					// Never overwrite a file we don't know. Adopt it if it is our note for this article (after an interrupted
+					// sync or "Start over"), otherwise pick a free name (another article with the same title).
+					const want = joinPath(folder, noteFileName(vars, settings.fileNameTemplate));
+					path = want;
+					for (let n = 1; await vault.exists(path); n++) {
+						if (ownsNote(await vault.read(path), key, urls)) { prev = { path, fp: '' }; break; }
+						path = want.replace(/\.md$/, n === 1 ? ` (${key}).md` : ` (${key}-${n}).md`);
 					}
-					path = want.replace(/\.md$/, n === 1 ? ` (${key}).md` : ` (${key}-${n}).md`);
 				}
-				if (prev && settings.updateMode === 'create-once') {
+				if (prev && keep) {
 					synced[key] = { path, fp };
 					r.skipped++;
-					if (onCheckpoint && ++changed % CHECKPOINT_EVERY === 0) await onCheckpoint();
+					await checkpoint();
 					continue;
 				}
+				if (prev) current = await vault.read(path);
 			}
-			await vault.write(path, noteText(vars, settings.noteTemplate));
-			synced[key] = { path, fp };
-			if (prev) r.updated++; else r.created++;
-			if (onCheckpoint && ++changed % CHECKPOINT_EVERY === 0) await onCheckpoint();
+			// The text as we would write it, apart from the sync date. Starring is not a change (see "Unstar after syncing"), so either state counts.
+			const matches = (...starred: string[]) => starred.some((s) =>
+				sameText(current, noteText({ ...vars, is_starred: s, synced_date: MARK }, settings.noteTemplate), MARK));
+			// Written before 0.4.0 and labelled since: with those labels left out, the old fingerprint and text both match.
+			const beforeLabels = () => !edited && itemLabels(it).some((_, i, all) => {
+				const less = { ...it, categories: (it.categories ?? []).filter((c) => !all.slice(all.length - 1 - i).some((l) => c.endsWith('/label/' + l))) };
+				if (itemFingerprint(less) !== prev?.fp) return false;
+				const old = itemVariables(less, htmlToMd, settings.tagPrefix);
+				return ['true', 'false'].some((s) => sameText(current, noteText({ ...old, is_starred: s, synced_date: MARK }, settings.noteTemplate), MARK));
+			});
+			if (prev && (!prev.hash || edited) && !force && !matches('true', 'false') && !beforeLabels()) {
+				// The user edited this note, or we can't tell (written by a version before 0.4.0, or just found again): never overwrite it.
+				// What we would write now is recognised above: an interrupted sync, or a note from another device.
+				if (edited ? prev.signature !== sig : prev.fp !== fp) r.kept++; else r.skipped++;
+				synced[key] = { ...prev, path, kept: sig };
+				continue;
+			}
+			if (cancelled?.()) break;
+			const text = noteText(vars, settings.noteTemplate);
+			const record: SyncedRecord = { path, fp, signature: sig, hash: hashText(text), text: !!vars.content };
+			if (!prev) {
+				await vault.create(path, text);
+				r.created++;
+			} else if (!force && matches('true', 'false')) { // nothing to write
+				record.hash = hashText(current);
+				r.skipped++;
+			} else if (await vault.replace(path, text, hashText(current))) {
+				r.updated++;
+			} else { // edited while we were working
+				synced[key] = { ...prev, path, kept: sig };
+				r.kept++;
+				continue;
+			}
+			synced[key] = record;
+			await checkpoint();
 		} catch (err) {
 			r.errors.push(`${it.title ?? it.id}: ${(err as Error).message}`);
+			r.failed.push(shortId(it.id));
 		}
 	}
 	return r;

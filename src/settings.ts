@@ -55,7 +55,7 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 	private sections(): Section[] {
 		const s = this.plugin.settings;
 		const save = async () => this.plugin.saveSettings();
-		const forgetDesc = () => `The plugin remembers ${Object.keys(s.synced).length} synced articles. Forgetting them makes the next sync check every article again: notes that are still in place are recognised, and deleted ones are created again.`;
+		const forgetDesc = () => `The plugin remembers ${Object.keys(s.synced).length} synced articles. After this, the next sync checks every article again: notes you deleted are created again, and notes you edited stay as they are.`;
 		return [
 			{ heading: 'Connection', rows: [
 				{ name: 'API access', desc: 'In FreshRSS, allow API access (Settings > Authentication) and set an API password (Settings > Profile). ' +
@@ -80,7 +80,7 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 					.addText((t) => t.setValue(String(s.sinceDays)).onChange(async (v) => { s.sinceDays = Math.max(0, parseInt(v) || 0); await save(); })) },
 				{ name: 'Folder', desc: 'Created if missing. Can use variables, e.g. FreshRSS/{{feed_title}} or FreshRSS/{{published_year}}.', render: (st) => st
 					.addText((t) => t.setValue(s.folder).onChange(async (v) => { s.folder = v.trim(); await save(); })) },
-				{ name: 'When an article changes in FreshRSS', desc: '"Keep my note" never overwrites a note once created (your edits are safe). "Update the note" rewrites it when the article or its labels change.', render: (st) => st
+				{ name: 'When an article changes in FreshRSS', desc: '"Keep my note" does not change a note after it is created. "Update the note" rewrites it when the article, its labels or your template change, unless you edited the note: then it is left alone. Notes you delete are not created again.', render: (st) => st
 					.addDropdown((d) => d.addOptions({ 'create-once': 'Keep my note', update: 'Update the note' })
 						.setValue(s.updateMode).onChange(async (v) => { s.updateMode = v as UpdateMode; await save(); })) },
 				{ name: 'Sync when Obsidian starts', render: (st) => st.addToggle((t) => t.setValue(s.syncOnStartup).onChange(async (v) => { s.syncOnStartup = v; await save(); })) },
@@ -95,7 +95,7 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 			{ heading: 'Notes', rows: [
 				{ name: 'File name template', desc: 'Variables like {{title}}, {{published_date}}, {{feed_title}}, {{id}}. Unsafe characters are removed.', render: (st) => st
 					.addText((t) => t.setValue(s.fileNameTemplate).onChange(async (v) => { s.fileNameTemplate = v || DEFAULT_FILENAME_TEMPLATE; await save(); })) },
-				{ name: 'Note template file', desc: 'Optional: path to a note in your vault used as the template. Leave empty for the built-in template.', render: (st) => st
+				{ name: 'Note template file', desc: 'Optional: path to a note in your vault used as the template. Leave empty for the built-in template. Keep freshrss_id: "{{id}}" (with the quotes) in its front matter, so the plugin can find notes you move.', render: (st) => st
 					.addText((t) => t.setPlaceholder('Templates/FreshRSS.md').setValue(s.noteTemplateFile).onChange(async (v) => { s.noteTemplateFile = v.trim(); await save(); })) },
 				{ name: 'Tag prefix', desc: 'Optional, e.g. "rss/" turns label "news" into #rss/news.', render: (st) => st
 					.addText((t) => t.setValue(s.tagPrefix).onChange(async (v) => { s.tagPrefix = v.trim(); await save(); })) },
@@ -107,11 +107,11 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 				} },
 			] },
 			{ heading: 'Maintenance', rows: [
-				{ name: 'Forget synced articles', desc: forgetDesc(), render: (st) => st
+				{ name: 'Check everything again', desc: forgetDesc(), render: (st) => st
 					.addButton((b) => {
-						b.setButtonText('Forget');
+						b.setButtonText('Start over');
 						if (requireApiVersion('1.13.0')) b.setDestructive(); else b.setWarning();
-						b.onClick(async () => { s.synced = {}; await save(); st.setDesc(forgetDesc()); });
+						b.onClick(async () => { await this.plugin.startOver(); st.setDesc(forgetDesc()); });
 					}) },
 			] },
 		];

@@ -4,6 +4,10 @@ import type { GReaderItem, GReaderStream, HttpFn } from './types';
 
 export class FreshRSSError extends Error {}
 
+function parseJson<T>(text: string): T {
+	try { return JSON.parse(text) as T; } catch { throw new FreshRSSError('The server\'s answer does not come from the FreshRSS API. Check the server URL.'); }
+}
+
 export interface Credentials {
 	serverUrl: string; // e.g. https://rss.example.com (without /api/greader.php)
 	username: string;
@@ -54,13 +58,13 @@ export class FreshRSSClient {
 		return this.auth;
 	}
 
-	private async get(path: string, retry = true): Promise<string> {
+	private async get(path: string, retry = true, body?: string): Promise<string> {
 		if (!this.auth) await this.login();
-		const res = await this.http({ url: this.base + path, method: 'GET', headers: { Authorization: `GoogleLogin auth=${this.auth}` } });
+		const res = await this.http({ url: this.base + path, method: body ? 'POST' : 'GET', body, contentType: body ? 'application/x-www-form-urlencoded' : undefined, headers: { Authorization: `GoogleLogin auth=${this.auth}` } });
 		if (res.status === 401 && retry) {
 			this.auth = null;
 			await this.onAuth(null);
-			return this.get(path, false);
+			return this.get(path, false, body);
 		}
 		if (res.status !== 200) throw new FreshRSSError(`Request failed (HTTP ${res.status}).`);
 		return res.text;
@@ -68,27 +72,36 @@ export class FreshRSSClient {
 
 	/** All user labels (tags) and folders, for the settings hint. */
 	async listLabels(): Promise<{ id: string; type: string }[]> {
-		const j = JSON.parse(await this.get('/reader/api/0/tag/list?output=json')) as { tags?: { id: string; type?: string }[] };
+		const j = parseJson<{ tags?: { id: string; type?: string }[] }>(await this.get('/reader/api/0/tag/list?output=json'));
 		return (j.tags ?? []).filter((t) => t.id.includes('/label/')).map((t) => ({ id: t.id.split('/label/')[1] ?? '', type: t.type ?? 'tag' }));
 	}
 
 	/** All items of one stream (starred or a label), newest first, following continuations. */
 	async streamItems(streamId: string, opts: { sinceSec?: number; max?: number; onPage?: (n: number) => void } = {}): Promise<GReaderItem[]> {
 		const out: GReaderItem[] = [];
-		const max = opts.max ?? 5000;
+		const max = opts.max ?? 100_000;
 		let c: string | undefined;
-		for (let page = 1; page <= 100; page++) {
+		for (let page = 1; page <= 1000; page++) {
 			const q = new URLSearchParams({ output: 'json', n: '200' });
 			if (opts.sinceSec) q.set('ot', String(opts.sinceSec));
 			if (c) q.set('c', c);
 			const path = `/reader/api/0/stream/contents/${streamId.split('/').map(encodeURIComponent).join('/')}?${q.toString()}`;
-			const j = JSON.parse(await this.get(path)) as GReaderStream;
-			out.push(...(j.items ?? []));
+			const j = parseJson<GReaderStream>(await this.get(path));
+			if (!Array.isArray(j?.items)) throw new FreshRSSError('The server\'s answer is not a FreshRSS article list. Check the server URL.');
+			out.push(...j.items);
 			opts.onPage?.(out.length);
-			if (!j.continuation || !j.items?.length || out.length >= max) break;
+			if (!j.continuation || j.continuation === c || !j.items.length || out.length >= max) break;
 			c = j.continuation;
 		}
 		return out.slice(0, max);
+	}
+
+	/** One article by its full id. */
+	async getItem(id: string): Promise<GReaderItem> {
+		const j = parseJson<GReaderStream>(await this.get('/reader/api/0/stream/items/contents?output=json', true, `i=${encodeURIComponent(id)}`));
+		const it = (j?.items ?? []).find((x) => shortId(x.id) === shortId(id));
+		if (!it) throw new FreshRSSError('this article no longer exists in FreshRSS, so the note was not changed.');
+		return it;
 	}
 
 	/** Add or remove a state/label on one item (used by note commands). */

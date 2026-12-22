@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { FreshRSSClient, FreshRSSError, labelStream, shortId, STARRED } from '../src/core/api';
 import { cleanAuthor, itemLabels, itemVariables, noteFileName, noteText } from '../src/core/note';
-import { itemFolder, mergeItems, parseList, syncItems, type SyncedRecord, type VaultPort } from '../src/core/sync';
+import { hashText } from '../src/core/text';
+import { itemFolder, mergeItems, ownsNote, parseList, syncItems, type SyncedRecord, type VaultPort } from '../src/core/sync';
 import type { GReaderItem, HttpFn } from '../src/core/types';
 
 const md = (h: string) => h.replace(/<[^>]+>/g, '');
@@ -24,9 +25,13 @@ function memVault() {
 	const files = new Map<string, string>();
 	const folders = new Set<string>();
 	const port: VaultPort = {
-		ensureFolder: async (p) => { folders.add(p); },
+		ensureFolder: async (p) => { folders.add(p); return p; },
 		exists: async (p) => files.has(p),
-		write: async (p, t) => { files.set(p, t); },
+		isNote: (p) => files.has(p),
+		read: async (p) => files.get(p) ?? '',
+		create: async (p, t) => { assert.ok(!files.has(p), 'create over ' + p); files.set(p, t); },
+		replace: async (p, t, h) => { if (hashText(files.get(p) as string) !== h) return false; files.set(p, t); return true; },
+		findNote: async (id, urls) => [...files].find(([, t]) => ownsNote(t, id, urls))?.[0] ?? null,
 	};
 	return { files, folders, port };
 }
@@ -173,6 +178,8 @@ live('live: mark as read, label stream and "last N days" filter on a real FreshR
 	await c.editTag(it.id, [], [READ]);
 	again = (await c.streamItems(labelStream('Obsidian'))).find((x) => x.id === it.id);
 	assert.ok(!again?.categories?.includes(READ), 'unread again');
+	const single = await c.getItem(it.id);
+	assert.deepEqual([single.title, itemVariables(single, md).content === itemVariables(it, md).content], [it.title, true], 'one article by id');
 	const future = await c.streamItems(labelStream('Obsidian'), { sinceSec: Math.floor(Date.now() / 1000) + 86400 });
 	assert.equal(future.length, 0, 'nothing newer than tomorrow');
 });
@@ -182,9 +189,9 @@ const many = (n: number) => Array.from({ length: n }, (_, i) => item({ id: 'tag:
 
 test('interrupted sync: progress is saved every 25 notes and the next sync makes no duplicates', async () => {
 	const v = memVault(); const items = many(60);
-	const port: VaultPort = { ...v.port, read: async (p) => v.files.get(p) ?? '' };
+	const port: VaultPort = v.port;
 	let writes = 0; let saves = 0;
-	const dying: VaultPort = { ...port, write: (p, t) => (++writes > 40 ? new Promise<void>(() => {}) : port.write(p, t)) };
+	const dying: VaultPort = { ...port, create: (p, t) => (++writes > 40 ? new Promise<void>(() => {}) : port.create(p, t)) };
 	void syncItems(items, settings, {}, dying, md, async () => { saves++; });
 	await new Promise((r) => setTimeout(r, 50));
 	assert.equal(v.files.size, 40);
@@ -198,7 +205,7 @@ test('interrupted sync: progress is saved every 25 notes and the next sync makes
 
 test('files that are not this article\'s note are never overwritten', async () => {
 	const v = memVault(); const it = item({ title: 'Post' });
-	const port: VaultPort = { ...v.port, read: async (p) => v.files.get(p) ?? '' };
+	const port: VaultPort = v.port;
 	v.files.set('FreshRSS/Post.md', 'mine\nfreshrss_id: "000662975f0473e3"'); // id outside front matter does not count
 	v.files.set('FreshRSS/Post (000662975f0473e3).md', 'also mine');
 	await syncItems([it], { ...settings, updateMode: 'update' }, {}, port, md);
@@ -215,12 +222,94 @@ test('unchanged articles are not converted again', async () => {
 	assert.equal(n, 5);
 });
 
-test('duplicate finder keeps the tracked note, else the oldest, and ignores single notes', async () => {
-	const { findDuplicates } = await import('../src/core/dupes');
-	const g = findDuplicates([
-		{ path: 'F/A.md', id: 'a1', mtime: 5 }, { path: 'F/A (a1).md', id: 'a1', mtime: 1 },
-		{ path: 'F/B.md', id: 'b2', mtime: 3 }, { path: 'F/B (b2).md', id: 'b2', mtime: 9 },
-		{ path: 'F/C.md', id: 'c3', mtime: 1 },
-	], { a1: { path: 'F/A.md' } });
-	assert.deepEqual(g.map((x) => [x.id, x.keep.path, x.copies.map((c) => c.path)]), [['a1', 'F/A.md', ['F/A (a1).md']], ['b2', 'F/B.md', ['F/B (b2).md']]]);
+const upd = { ...settings, updateMode: 'update' as const };
+const P = 'FreshRSS/Hello world 1.md', K = '000662975f0473e3';
+type Rec = Record<string, SyncedRecord>;
+const label = (l: string, over: Partial<GReaderItem> = {}) => item({ categories: ['user/-/label/' + l], ...over });
+const run = (v: ReturnType<typeof memVault>, s: Rec, its: GReaderItem[], st: Parameters<typeof syncItems>[1] = upd, discard?: string) =>
+	syncItems(its, st, s, v.port, md, undefined, undefined, discard);
+
+test('edited notes are never overwritten; undoing the edit or the discard command updates them', async () => {
+	const v = memVault(), s: Rec = {};
+	await run(v, s, [item()]);
+	const orig = v.files.get(P)!;
+	v.files.set(P, orig + 'my edit');
+	let r = await run(v, s, [label('A')]);
+	assert.deepEqual([r.kept, r.updated], [1, 0]);
+	r = await run(v, s, [label('A')]);
+	assert.deepEqual([r.kept, r.skipped], [0, 1]); // reported once
+	v.files.set(P, orig);
+	assert.equal((await run(v, s, [label('A')])).updated, 1);
+	v.files.set(P, v.files.get(P)! + 'edit 2');
+	v.files.set('Essay.md', `---\nfreshrss_id: "${K}"\n---\nmy essay`); // no url: not certainly this article's note
+	assert.match((await run(v, s, [label('B')], upd, 'Essay.md')).errors[0], /does not belong/);
+	assert.match((await run(v, s, [label('B', { summary: undefined })], upd, P)).errors[0], /would be lost/);
+	assert.match(v.files.get(P)!, /edit 2$/);
+	assert.equal((await run(v, s, [label('B')], upd, P)).updated, 1);
+	assert.doesNotMatch(v.files.get(P)!, /edit 2/);
+});
+
+test('upgrade from 0.3.x: untouched notes keep updating, also after unstarring; edited ones are left alone', async () => {
+	const v = memVault(), s: Rec = {}, st = { ...upd, noteTemplate: '{{synced_date}} {{is_starred}} {{labels}} {{published_date}}' };
+	const today = new Date().toISOString().slice(0, 10);
+	await run(v, s, [item()], st);
+	v.files.set(P, v.files.get(P)!.replace(today, '2025-01-02'));
+	s[K] = { path: P, fp: s[K].fp };
+	const un = item({ categories: ['user/-/label/Deep Work'] });
+	assert.equal((await run(v, s, [un], st)).skipped, 1);
+	assert.match(v.files.get(P)!, /^2025-01-02 true/); // not rewritten for the date or the star
+	assert.equal((await run(v, s, [label('New')], st)).updated, 1);
+	s[K] = { path: P, fp: s[K].fp };
+	v.files.set(P, v.files.get(P)!.replace('2026-11-23', '2020-02-02')); // a corrected date is an edit
+	await run(v, s, [label('New')], st);
+	assert.equal((await run(v, s, [label('Newer')], st)).updated, 0);
+	assert.match(v.files.get(P)!, /2020-02-02/);
+});
+
+test('upgrade from 0.3.x: a label added since the last sync reaches untouched notes only', async () => {
+	for (const edit of ['', 'mine']) {
+		const v = memVault(), s: Rec = {};
+		await run(v, s, [label('A')]);
+		s[K] = { path: P, fp: s[K].fp };
+		v.files.set(P, v.files.get(P)! + edit);
+		const r = await run(v, s, [item({ categories: ['user/-/label/A', 'user/-/label/B'] })]);
+		assert.deepEqual([r.updated, r.kept], edit ? [0, 1] : [1, 0]);
+	}
+});
+
+test('records lost by an interrupted sync: untouched notes are recognised and stay up to date', async () => {
+	const v = memVault(), s: Rec = {};
+	await run(v, s, [item()]);
+	const before = { ...s[K] };
+	await run(v, s, [label('A')]);
+	s[K] = before;
+	assert.deepEqual([(await run(v, s, [label('A')])).kept, (await run(v, s, [label('B')])).updated], [0, 1]);
+});
+
+test('moved notes are found, deleted notes stay deleted, an unquoted id in the text is understood', async () => {
+	const v = memVault(), s: Rec = {}, other = item({ id: 'tag:google.com,2005:reader/item/00000000000000aa', title: 'Gone', canonical: [{ href: 'https://e.org/2' }] });
+	await run(v, s, [item(), other]);
+	v.files.set('Else/Mine.md', v.files.get(P)!); v.files.delete(P); v.files.delete('FreshRSS/Gone.md');
+	const r = await run(v, s, [label('A'), { ...other, title: 'Gone 2' }]);
+	assert.deepEqual([r.updated, r.created, v.files.size], [1, 0, 1]);
+	assert.match(v.files.get('Else/Mine.md')!, /labels: \["A"\]/);
+	assert.ok(ownsNote('---\nfreshrss_id: 0006629750e47303\n---\n', '0006629750e47303', []));
+	assert.ok(!ownsNote('---\nfreshrss_id: "1"\nurl: https://mine\n---\n', '1', ['https://theirs'], true));
+	const w = memVault(), nolink = item({ canonical: undefined });
+	await run(w, {}, [nolink]);
+	assert.deepEqual([(await run(w, {}, [nolink])).created, w.files.size], [0, 1]); // records lost, article without a link
+});
+
+test('client: more than 5,000 articles are all fetched; an answer that is not from the API is explained; one article by id', async () => {
+	const creds = { serverUrl: 'https://x', username: 'u', apiPassword: 'p' };
+	const c = new FreshRSSClient(async (q) => {
+		const at = Number(new URL(q.url).searchParams.get('c') ?? 0);
+		return { status: 200, text: JSON.stringify({ items: many(200).map((x) => ({ ...x, id: x.id + at })), continuation: at < 5800 ? String(at + 200) : undefined }) };
+	}, creds, 'tok', async () => {});
+	assert.equal((await c.streamItems(STARRED)).length, 6000);
+	const bad = new FreshRSSClient(async () => ({ status: 200, text: '<html>login' }), creds, 'tok', async () => {});
+	await assert.rejects(bad.streamItems(STARRED), /does not come from the FreshRSS API/);
+	const one = new FreshRSSClient(async (q) => ({ status: 200, text: JSON.stringify({ items: q.body?.includes('item') ? [item()] : [] }) }), creds, 'tok', async () => {});
+	assert.equal((await one.getItem(item().id)).title, item().title);
+	await assert.rejects(one.getItem('tag:google.com,2005:reader/item/01'), /no longer exists/);
 });

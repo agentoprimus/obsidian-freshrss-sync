@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-freshrss-sync",
-	"version": "0.3.1",
+	"version": "0.4.0",
 	"description": "Sync starred and labelled FreshRSS articles into Obsidian notes",
 	"main": "main.js",
 	"type": "module",
