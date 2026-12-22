@@ -214,3 +214,13 @@ test('unchanged articles are not converted again', async () => {
 	await syncItems(many(5), { ...settings, updateMode: 'update' }, rec, v.port, count);
 	assert.equal(n, 5);
 });
+
+test('duplicate finder keeps the tracked note, else the oldest, and ignores single notes', async () => {
+	const { findDuplicates } = await import('../src/core/dupes');
+	const g = findDuplicates([
+		{ path: 'F/A.md', id: 'a1', mtime: 5 }, { path: 'F/A (a1).md', id: 'a1', mtime: 1 },
+		{ path: 'F/B.md', id: 'b2', mtime: 3 }, { path: 'F/B (b2).md', id: 'b2', mtime: 9 },
+		{ path: 'F/C.md', id: 'c3', mtime: 1 },
+	], { a1: { path: 'F/A.md' } });
+	assert.deepEqual(g.map((x) => [x.id, x.keep.path, x.copies.map((c) => c.path)]), [['a1', 'F/A.md', ['F/A (a1).md']], ['b2', 'F/B.md', ['F/B (b2).md']]]);
+});

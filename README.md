@@ -17,6 +17,7 @@ Star an article on your phone or in the browser, and it shows up as a note in yo
 - Folder can use variables: `FreshRSS/{{feed_title}}`, `FreshRSS/{{published_year}}`, `FreshRSS/{{first_label}}`.
 - Two modes: **Keep my note** (default: never overwrites a note once created, so your edits are safe; a deleted note is not recreated) or **Update the note** when the article or its labels change.
 - Safe to interrupt: if Obsidian closes in the middle of a large sync, the next one carries on and recognises the notes it already wrote by `freshrss_id` in their properties (keep that line if you use your own template).
+- **Find duplicate notes** (command): versions before 0.2.1 could leave a second copy of a note when a sync was interrupted. This lists the copies, keeps the note the plugin tracks, and moves the others to the trash after you confirm.
 - Optional **unstar after syncing**: starring becomes a one-tap "send to Obsidian" from any FreshRSS app or Google Reader client.
 - Commands on a synced note: **Unstar this article in FreshRSS**, **Mark this article as read in FreshRSS**.
 - Optional sync on startup and every N minutes in the background (quiet: a notice only when notes changed), "only the last N days" limit. Not desktop-only (uses Obsidian's own request API); tested on desktop so far.
