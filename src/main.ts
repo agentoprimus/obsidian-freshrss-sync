@@ -2,7 +2,6 @@ import { htmlToMarkdown, normalizePath, Notice, Plugin, requestUrl, TFile } from
 import { FreshRSSClient, FreshRSSError, labelStream, shortId, STARRED } from './core/api';
 import { mergeItems, parseList, syncItems, type VaultPort } from './core/sync';
 import type { HttpFn } from './core/types';
-import { openDuplicateFinder } from './dupes-modal';
 import { DEFAULT_SETTINGS, FreshRSSSettingTab, type PluginSettings } from './settings';
 
 export default class FreshRSSSyncPlugin extends Plugin {
@@ -15,7 +14,6 @@ export default class FreshRSSSyncPlugin extends Plugin {
 		await this.loadSettings();
 		this.addSettingTab(new FreshRSSSettingTab(this.app, this));
 		this.addCommand({ id: 'sync', name: 'Sync articles', callback: () => this.sync() });
-		this.addCommand({ id: 'find-duplicates', name: 'Find duplicate notes', callback: () => openDuplicateFinder(this.app, this.settings.synced) });
 		this.addRibbonIcon('rss', 'Sync FreshRSS articles', () => this.sync());
 		this.addCommand({ id: 'unstar-current', name: 'Unstar this article in FreshRSS', checkCallback: (checking) => this.itemCommand(checking, [], [STARRED], 'unstarred') });
 		this.addCommand({ id: 'mark-read-current', name: 'Mark this article as read in FreshRSS', checkCallback: (checking) => this.itemCommand(checking, ['user/-/state/com.google/read'], [], 'marked as read') });
