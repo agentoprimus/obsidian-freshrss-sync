@@ -22,11 +22,11 @@ Star an article on your phone or in the browser, and it shows up as a note in yo
 - Safe to interrupt: if Obsidian closes in the middle of a large sync, the next one carries on and recognises the notes it already wrote by `freshrss_id` in their properties (keep the line `freshrss_id: "{{id}}"`, with the quotes, if you use your own template).
 - Optional **unstar after syncing**: starring becomes a one-tap "send to Obsidian" from any FreshRSS app or Google Reader client. An article keeps its star if you deleted its note.
 - Commands on a synced note: **Unstar this article in FreshRSS**, **Mark this article as read in FreshRSS**.
-- Optional sync on startup and every N minutes in the background (quiet: a notice only when notes changed), "only the last N days" limit. Not desktop-only (uses Obsidian's own request API); tested on desktop so far.
+- Optional sync on startup and every N minutes in the background (quiet: a notice only when notes changed), "only the last N days" limit. Not desktop-only (uses Obsidian's own request API); tested on desktop and in Obsidian's mobile emulation, not yet on a real phone.
 
 ## Setup
 1. In FreshRSS: **Settings > Authentication**: allow API access. **Settings > Profile**: set an API password.
-2. In Obsidian: install the plugin, open its settings, enter your FreshRSS address (the one you log in on, e.g. `https://rss.example.com`), your username and the API password. Click **Test connection** (it also lists your labels).
+2. In Obsidian: install the plugin, open its settings, enter your FreshRSS address (the one you log in on, e.g. `https://rss.example.com`), your username and the API password. Click **Test connection** (it also lists your labels). Tested with FreshRSS 1.31.0.
 3. Choose starred and/or labels, then run **FreshRSS Sync: Sync articles** from the command palette or the ribbon icon.
 
 ## Template variables
