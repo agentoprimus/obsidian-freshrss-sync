@@ -26,7 +26,7 @@ Star an article on your phone or in the browser, and it shows up as a note in yo
 
 ## Setup
 1. In FreshRSS: **Settings > Authentication**: allow API access. **Settings > Profile**: set an API password.
-2. In Obsidian: install the plugin, open its settings, enter your FreshRSS address (the one you log in on, e.g. `https://rss.example.com`), your username and the API password. Click **Test connection** (it also lists your labels). Tested with FreshRSS 1.31.0.
+2. In Obsidian: install the plugin, open its settings, enter your FreshRSS address (the one you log in on, e.g. `https://rss.example.com`), your username and the API password. Click **Test connection** (it also lists your labels). Tested with FreshRSS 1.31.0 and 1.31.1.
 3. Choose starred and/or labels, then run **FreshRSS Sync: Sync articles** from the command palette or the ribbon icon.
 
 ## Template variables
