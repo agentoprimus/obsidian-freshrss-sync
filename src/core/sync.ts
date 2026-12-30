@@ -87,17 +87,40 @@ export function itemUrls(it: GReaderItem): string[] {
 
 /** Our note for this article? Looks only at the front matter. Ids are times in microseconds, so clashes are very unlikely. */
 export function ownsNote(text: string, id: string, urls: string[], needUrl = false): boolean {
-	const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '';
-	if (/^freshrss_id:[ \t]*["']?([^"'\s]+)["']?[ \t]*$/m.exec(fm)?.[1] !== id) return false;
-	const u = /^url:[ \t]*(\S.*?)[ \t]*$/m.exec(fm)?.[1];
+	if (!hasId(text, id)) return false;
+	const u = /^url:[ \t]*(\S.*?)[ \t]*$/m.exec(frontMatter(text))?.[1];
 	if (!needUrl) return true;
 	if (u === undefined) return false;
 	return urls.some((x) => u.replace(/^(["'])(.*)\1$/, '$2') === x || u === JSON.stringify(x));
 }
 
+const frontMatter = (text: string) => /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '';
+
+/** Does the note's front matter carry this article's id? */
+export function hasId(text: string, id: string): boolean {
+	return /^freshrss_id:[ \t]*["']?([^"'\s]+)["']?[ \t]*$/m.exec(frontMatter(text))?.[1] === String(id);
+}
+
+/** Do notes from this template carry the id? ('' = built-in: yes.) Without it, the recorded path is all we have to know a note by. */
+const writesId = (template: string) => !template || /^freshrss_id:/m.test(frontMatter(template));
+
+/** Is the file at the record's path still this article's note, and not another file that took its name? */
+export function isStillOurs(text: string, rec: SyncedRecord, noteTemplate: string, id: string): boolean {
+	return (!!rec.hash && hashText(text) === rec.hash) || hasId(text, id) || !writesId(noteTemplate);
+}
+
+const writesText = (template: string) => !template || /\{\{\s*content/.test(template);
+
+/** Could replacing the note lose article text the server no longer has? Unknown for notes of older versions: then the user may insist. */
+function textAtRisk(prev: SyncedRecord | undefined, noteTemplate: string, anyway: boolean): boolean {
+	if (!writesText(noteTemplate)) return !!prev?.text && !anyway; // the text is from an earlier template
+	return prev?.text ?? !anyway;
+}
+const INSIST = ' To replace it anyway, run the command again within a minute.';
+
 /** A note that is gone gives up its path, so that the next file with that name is not taken for it. */
-export function forgetLostPaths(synced: Record<string, SyncedRecord>, isNote: (path: string) => boolean): void {
-	for (const [k, r] of Object.entries(synced)) if (r.path && !isNote(r.path)) synced[k] = { ...r, path: '', was: r.path };
+export function forgetLostPaths(synced: Record<string, SyncedRecord>, noteTemplate: string, isNote: (path: string) => boolean): void {
+	if (writesId(noteTemplate)) for (const [k, r] of Object.entries(synced)) if (r.path && !isNote(r.path)) synced[k] = { ...r, path: '', was: r.path };
 }
 
 /** A note belongs to one article. `key` has just been found to own this one, so an older record that still points there is out of date. */
@@ -117,12 +140,6 @@ async function backAgain(prev: SyncedRecord, vault: VaultPort, ours: (text: stri
 	return ours(text) || (!!prev.hash && hashText(text) === prev.hash) ? prev.was : null;
 }
 
-/** Is the file at the record's path really this article's note, and not another file that took its name? */
-export function isStillOurs(text: string, rec: SyncedRecord, noteTemplate: string, owns: (text: string) => boolean): boolean {
-	if ((!!rec.hash && hashText(text) === rec.hash) || owns(text)) return true;
-	return !!noteTemplate && !noteTemplate.includes('freshrss_id'); // a template without the id: the path is all we have
-}
-
 const CHECKPOINT_EVERY = 25;
 const MARK = '\u0001';
 
@@ -134,7 +151,8 @@ export async function syncItems(
 	htmlToMd: HtmlToMarkdown,
 	onCheckpoint?: () => Promise<void>, // called every 25 changes, so an interrupted sync keeps its records
 	cancelled?: () => boolean, // the plugin was switched off
-	discardEditsIn?: string // the user asked to replace this note, edits included; items must hold only its article
+	discardEditsIn?: string, // the user asked to replace this note, edits included; items must hold only its article
+	discardAnyway = false // also if we cannot tell whether article text is lost
 ): Promise<SyncResult> {
 	const r: SyncResult = { created: 0, updated: 0, skipped: 0, kept: 0, errors: [], failed: [] };
 	const templated = settings.folder.includes('{{');
@@ -143,7 +161,7 @@ export async function syncItems(
 	const fixedFolder = templated || force ? '' : await vault.ensureFolder(settings.folder);
 	const outKey = outputKey(settings);
 	let changed = 0;
-	forgetLostPaths(synced, (p) => vault.isNote(p));
+	forgetLostPaths(synced, settings.noteTemplate, (p) => vault.isNote(p));
 	const claim = claimer(synced);
 	const checkpoint = async () => { if (onCheckpoint && ++changed % CHECKPOINT_EVERY === 0) await onCheckpoint(); };
 	for (const it of items) {
@@ -153,7 +171,8 @@ export async function syncItems(
 			let prev: SyncedRecord | undefined = synced[key];
 			if (force) {
 				// Only a note that certainly belongs to this article: the one we recorded, or one with the same id and url.
-				if (prev?.path !== discardEditsIn && !ownsNote(await vault.read(discardEditsIn), key, urls, true)) {
+				const text = await vault.read(discardEditsIn);
+				if (!(prev?.path === discardEditsIn && isStillOurs(text, prev, settings.noteTemplate, key)) && !ownsNote(text, key, urls, true)) {
 					throw new Error('this note does not belong to that article, so it was not changed');
 				}
 				prev = { ...prev, path: discardEditsIn, fp: '' };
@@ -175,8 +194,8 @@ export async function syncItems(
 				if (!force && prev.kept === sig && (edited || !prev.hash)) { r.skipped++; continue; } // left alone before
 			}
 			const vars = itemVariables(it, htmlToMd, settings.tagPrefix); // converts the HTML: only for notes we may write
-			if (!vars.content && (force ? prev?.text !== false : prev?.text)) { // forced and no record of the text: the note may have it
-				if (force) throw new Error('FreshRSS has no text for this article, and text in the note could be lost, so the note was not changed');
+			if (!vars.content && (force ? textAtRisk(prev, settings.noteTemplate, discardAnyway) : prev?.text)) {
+				if (force) throw new Error('FreshRSS has no text for this article, and text in the note could be lost, so the note was not changed.' + (prev?.text && writesText(settings.noteTemplate) ? '' : INSIST));
 				r.skipped++;
 				continue;
 			}

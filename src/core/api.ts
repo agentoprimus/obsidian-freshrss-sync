@@ -3,6 +3,8 @@
 import type { GReaderItem, GReaderStream, HttpFn } from './types';
 
 export class FreshRSSError extends Error {}
+/** The web server does not let a label with "/" through; the other lists still work. */
+export class LabelError extends FreshRSSError {}
 
 function parseJson<T>(text: string): T {
 	try { return JSON.parse(text) as T; } catch { throw new FreshRSSError('The server\'s answer does not come from the FreshRSS API. Check the server URL.'); }
@@ -90,7 +92,7 @@ export class FreshRSSClient {
 			const stream = label === undefined ? streamId.split('/').map(encodeURIComponent).join('/') : `user/-/label/${encodeURIComponent(label)}`;
 			let text;
 			try { text = await this.get(`/reader/api/0/stream/contents/${stream}?${q.toString()}`); } catch (e) {
-				if (label?.includes('/') && e instanceof FreshRSSError && / 40[04]\)/.test(e.message)) throw new FreshRSSError(`Your web server does not accept the "/" in the label "${label}". Rename the label in FreshRSS, or allow encoded slashes (Apache: AllowEncodedSlashes NoDecode).`);
+				if (label?.includes('/') && e instanceof FreshRSSError && / 40[04]\)/.test(e.message)) throw new LabelError(`Your web server does not accept the "/" in the label "${label}". Rename the label in FreshRSS, or allow encoded slashes (Apache: AllowEncodedSlashes NoDecode).`);
 				throw e;
 			}
 			const j = parseJson<GReaderStream>(text);
