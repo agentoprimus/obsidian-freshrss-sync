@@ -1,6 +1,6 @@
 import { htmlToMarkdown, normalizePath, Notice, Plugin, requestUrl, TFile, TFolder } from 'obsidian';
 import { FreshRSSClient, FreshRSSError, labelStream, shortId, STARRED } from './core/api';
-import { mergeItems, parseList, ownsNote, syncItems, type SyncedRecord, type VaultPort } from './core/sync';
+import { isStillOurs, itemUrls, mergeItems, parseList, ownsNote, syncItems, type SyncedRecord, type VaultPort } from './core/sync';
 import { hashText } from './core/text';
 import type { HttpFn } from './core/types';
 import { DEFAULT_SETTINGS, FreshRSSSettingTab, type PluginSettings } from './settings';
@@ -11,6 +11,7 @@ export default class FreshRSSSyncPlugin extends Plugin {
 	private unloaded = false;
 	private atStart: Record<string, SyncedRecord> = {}; // the records when the running sync started
 	private autoSyncTimer: number | null = null;
+	settingsTyped = 0; // when a setting was last changed in the settings tab
 	private lastQuietError = ''; // background syncs show the same error once, not every interval
 
 	async onload() {
@@ -84,7 +85,7 @@ export default class FreshRSSSyncPlugin extends Plugin {
 		this.autoSyncTimer = null;
 		const min = this.settings.autoSyncMinutes;
 		if (min > 0) {
-			this.autoSyncTimer = window.setInterval(() => { if (!this.running) void this.sync(true); }, min * 60_000);
+			this.autoSyncTimer = window.setInterval(() => { if (!this.running) void this.sync(true); }, Math.min(min, 30_000) * 60_000); // longer timers overflow
 			this.registerInterval(this.autoSyncTimer);
 		}
 	}
@@ -231,6 +232,8 @@ export default class FreshRSSSyncPlugin extends Plugin {
 
 	async sync(quiet = false, discard?: { id: string; path: string }) {
 		if (this.running) { if (!quiet) new Notice('FreshRSS: a sync is already running.'); return; }
+		// Not while settings are being typed: a half-typed address must not get the password, and a half-typed folder no notes.
+		if (quiet && Date.now() - this.settingsTyped < 60_000) return;
 		const s = this.settings;
 		const streams = [...(s.syncStarred ? [STARRED] : []), ...parseList(s.labels).map(labelStream)];
 		if (!streams.length && !discard) { if (!quiet) new Notice('FreshRSS: nothing to sync. Turn on starred articles or enter labels in the settings.'); return; }
@@ -255,16 +258,17 @@ export default class FreshRSSSyncPlugin extends Plugin {
 			if (s.syncStarred && s.unstarAfterSync && !discard) {
 				for (const it of lists[0] ?? []) {
 					if (this.unloaded) break;
-					const path = s.synced[shortId(it.id)]?.path;
-					if (!path || !port.isNote(path) || r.failed.includes(shortId(it.id))) continue; // failed items, and stars on deleted notes, stay
+					const key = shortId(it.id), rec = s.synced[key];
+					if (!rec?.path || !port.isNote(rec.path) || r.failed.includes(key)) continue; // failed items, and stars on deleted notes, stay
+					if (!isStillOurs(await port.read(rec.path), rec, noteTemplate, (t) => ownsNote(t, key, itemUrls(it)))) continue;
 					try { await client.editTag(it.id, [], [STARRED]); unstarred++; } catch (e) { r.errors.push(`unstar ${it.title ?? it.id}: ${(e as Error).message}`); }
 				}
 			}
 			const msg = `FreshRSS: ${r.created} new, ${r.updated} updated, ${r.skipped} unchanged` + (unstarred ? `, ${unstarred} unstarred` : '') + (r.kept ? `, ${r.kept} changed in FreshRSS but left alone because the note has (or may have) your edits` : '') + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.');
 			r.errors.forEach((e) => console.error('[freshrss-sync]', e));
 			notice?.hide();
-			if (!quiet || r.created || r.updated || r.kept || r.errors.length) new Notice(msg, 8000);
-			this.lastQuietError = '';
+			if (!quiet || r.created || r.updated || r.kept || (r.errors.length && r.errors.join('\n') !== this.lastQuietError)) new Notice(msg, 8000);
+			this.lastQuietError = r.errors.join('\n');
 		} catch (e) {
 			notice?.hide();
 			const m = e instanceof FreshRSSError ? e.message : 'unexpected error, see console';

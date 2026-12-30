@@ -243,7 +243,7 @@ test('edited notes are never overwritten; undoing the edit or the discard comman
 	v.files.set(P, v.files.get(P)! + 'edit 2');
 	v.files.set('Essay.md', `---\nfreshrss_id: "${K}"\n---\nmy essay`); // no url: not certainly this article's note
 	assert.match((await run(v, s, [label('B')], upd, 'Essay.md')).errors[0], /does not belong/);
-	assert.match((await run(v, s, [label('B', { summary: undefined })], upd, P)).errors[0], /would be lost/);
+	assert.match((await run(v, s, [label('B', { summary: undefined })], upd, P)).errors[0], /could be lost/);
 	assert.match(v.files.get(P)!, /edit 2$/);
 	assert.equal((await run(v, s, [label('B')], upd, P)).updated, 1);
 	assert.doesNotMatch(v.files.get(P)!, /edit 2/);
@@ -312,4 +312,39 @@ test('client: more than 5,000 articles are all fetched; an answer that is not fr
 	const one = new FreshRSSClient(async (q) => ({ status: 200, text: JSON.stringify({ items: q.body?.includes('item') ? [item()] : [] }) }), creds, 'tok', async () => {});
 	assert.equal((await one.getItem(item().id)).title, item().title);
 	await assert.rejects(one.getItem('tag:google.com,2005:reader/item/01'), /no longer exists/);
+});
+
+const answers = (f: (url: string, body: string) => [number, string]): { http: HttpFn; urls: string[] } => {
+	const urls: string[] = [];
+	return { urls, http: async (q) => { urls.push(q.url); const [status, text] = q.url.includes('ClientLogin') ? [200, 'Auth=u/new'] : f(q.url, `${q.headers?.Authorization} ${q.body ?? ''}`); return { status, text }; } };
+};
+const creds = { serverUrl: 'https://rss.example.com', username: 'u', apiPassword: 'p' };
+
+test('review 12-30: a label with "/" is asked for as one label, and a web server that refuses it is explained', async () => {
+	const a = answers(() => [200, '{"items":[]}']);
+	await new FreshRSSClient(a.http, creds, 'tok', async () => {}).streamItems(labelStream('Tech/AI & more'));
+	assert.match(a.urls[0] ?? '', /contents\/user\/-\/label\/Tech%2FAI%20%26%20more\?/);
+	await assert.rejects(new FreshRSSClient(answers(() => [404, '']).http, creds, 'tok', async () => {}).streamItems(labelStream('Tech/AI')), /AllowEncodedSlashes/);
+});
+
+test('review 12-30: unstar logs in again when the session has expired', async () => {
+	const sent: string[] = [];
+	const a = answers((url, h) => { if (!h.includes('u/new')) return [401, '']; sent.push(url); return [200, url.endsWith('/token') ? 'T1' : 'OK']; });
+	await new FreshRSSClient(a.http, creds, 'old', async () => {}).editTag('i', [], [STARRED]);
+	assert.equal(sent.filter((u) => u.endsWith('/edit-tag')).length, 1);
+});
+
+test('review 12-30: a deleted note gives up its path, and text without a record is not dropped', async () => {
+	const v = memVault(), s: Rec = {};
+	await run(v, s, [item()]);
+	const text = v.files.get(P)!;
+	delete s[K].text;
+	assert.match((await run(v, s, [item({ summary: undefined })], upd, P)).errors[0], /could be lost/);
+	assert.equal(v.files.get(P), text);
+	v.files.clear();
+	const other = item({ id: 'tag:google.com,2005:reader/item/00000000000000aa', canonical: [{ href: 'https://e.org/2' }] });
+	await run(v, s, [other, item()]); // same title, so the same file name
+	assert.deepEqual([s[K].path, s['00000000000000aa'].path, v.files.size], ['', P, 1]);
+	await run(v, s, [item({ title: 'New title' })]);
+	assert.equal(s[K].path, ''); // the other article's note is not taken for this one's
 });

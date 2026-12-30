@@ -54,7 +54,7 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 	/** One definition of every setting, used by both the settings search API (Obsidian 1.13+) and display() (older versions). */
 	private sections(): Section[] {
 		const s = this.plugin.settings;
-		const save = async () => this.plugin.saveSettings();
+		const save = async () => { this.plugin.settingsTyped = Date.now(); await this.plugin.saveSettings(); };
 		const forgetDesc = () => `The plugin remembers ${Object.keys(s.synced).length} synced articles. After this, the next sync checks every article again: notes you deleted are created again, and notes you edited stay as they are.`;
 		return [
 			{ heading: 'Connection', rows: [

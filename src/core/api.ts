@@ -85,8 +85,15 @@ export class FreshRSSClient {
 			const q = new URLSearchParams({ output: 'json', n: '200' });
 			if (opts.sinceSec) q.set('ot', String(opts.sinceSec));
 			if (c) q.set('c', c);
-			const path = `/reader/api/0/stream/contents/${streamId.split('/').map(encodeURIComponent).join('/')}?${q.toString()}`;
-			const j = parseJson<GReaderStream>(await this.get(path));
+			// A label can contain "/": it is one piece of the path, or the server reads "Tech/AI" as "Tech".
+			const label = /^user\/-\/label\/(.*)$/s.exec(streamId)?.[1];
+			const stream = label === undefined ? streamId.split('/').map(encodeURIComponent).join('/') : `user/-/label/${encodeURIComponent(label)}`;
+			let text;
+			try { text = await this.get(`/reader/api/0/stream/contents/${stream}?${q.toString()}`); } catch (e) {
+				if (label?.includes('/') && e instanceof FreshRSSError && / 40[04]\)/.test(e.message)) throw new FreshRSSError(`Your web server does not accept the "/" in the label "${label}". Rename the label in FreshRSS, or allow encoded slashes (Apache: AllowEncodedSlashes NoDecode).`);
+				throw e;
+			}
+			const j = parseJson<GReaderStream>(text);
 			if (!Array.isArray(j?.items)) throw new FreshRSSError('The server\'s answer is not a FreshRSS article list. Check the server URL.');
 			out.push(...j.items);
 			opts.onPage?.(out.length);
@@ -106,16 +113,10 @@ export class FreshRSSClient {
 
 	/** Add or remove a state/label on one item (used by note commands). */
 	async editTag(itemId: string, add: string[], remove: string[] = []): Promise<void> {
-		if (!this.auth) await this.login();
-		const tokenRes = await this.http({ url: `${this.base}/reader/api/0/token`, method: 'GET', headers: { Authorization: `GoogleLogin auth=${this.auth}` } });
-		if (tokenRes.status !== 200) throw new FreshRSSError(`Request failed (HTTP ${tokenRes.status}).`);
-		const body = new URLSearchParams({ T: tokenRes.text.trim(), i: itemId });
+		const token = await this.get('/reader/api/0/token'); // logs in again if the session has expired
+		const body = new URLSearchParams({ T: token.trim(), i: itemId });
 		add.forEach((a) => body.append('a', a));
 		remove.forEach((r) => body.append('r', r));
-		const res = await this.http({
-			url: `${this.base}/reader/api/0/edit-tag`, method: 'POST', contentType: 'application/x-www-form-urlencoded',
-			headers: { Authorization: `GoogleLogin auth=${this.auth}` }, body: body.toString(),
-		});
-		if (res.status !== 200) throw new FreshRSSError(`Request failed (HTTP ${res.status}).`);
+		await this.get('/reader/api/0/edit-tag', false, body.toString());
 	}
 }

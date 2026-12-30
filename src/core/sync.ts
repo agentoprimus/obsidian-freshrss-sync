@@ -17,6 +17,7 @@ export interface SyncSettings {
 /** What the plugin remembers per synced item (kept in plugin data). Fields marked optional are missing in records written before 0.4.0. */
 export interface SyncedRecord {
 	path: string; // '' after the user deleted the note: never recreated
+	was?: string; // where the note was when a sync did not find it: it may still arrive from another device
 	fp: string; // fingerprint of the item when the note was last written
 	signature?: string; // fp + output settings: changes when either changes
 	hash?: string; // hash of the text we last wrote; a different text on disk means the user edited the note
@@ -94,6 +95,34 @@ export function ownsNote(text: string, id: string, urls: string[], needUrl = fal
 	return urls.some((x) => u.replace(/^(["'])(.*)\1$/, '$2') === x || u === JSON.stringify(x));
 }
 
+/** A note that is gone gives up its path, so that the next file with that name is not taken for it. */
+export function forgetLostPaths(synced: Record<string, SyncedRecord>, isNote: (path: string) => boolean): void {
+	for (const [k, r] of Object.entries(synced)) if (r.path && !isNote(r.path)) synced[k] = { ...r, path: '', was: r.path };
+}
+
+/** A note belongs to one article. `key` has just been found to own this one, so an older record that still points there is out of date. */
+function claimer(synced: Record<string, SyncedRecord>): (path: string, key: string) => void {
+	const owner = new Map(Object.entries(synced).filter(([, r]) => r.path).map(([k, r]) => [r.path, k]));
+	return (path, key) => {
+		const k = owner.get(path), r = k === undefined ? undefined : synced[k];
+		if (k !== undefined && k !== key && r?.path === path) synced[k] = { ...r, path: '', was: undefined };
+		owner.set(path, key);
+	};
+}
+
+/** Back at its old place (it arrived late from another device)? Its text is what we wrote, or it carries this article's id. */
+async function backAgain(prev: SyncedRecord, vault: VaultPort, ours: (text: string) => boolean): Promise<string | null> {
+	if (!prev.was || !vault.isNote(prev.was)) return null;
+	const text = await vault.read(prev.was);
+	return ours(text) || (!!prev.hash && hashText(text) === prev.hash) ? prev.was : null;
+}
+
+/** Is the file at the record's path really this article's note, and not another file that took its name? */
+export function isStillOurs(text: string, rec: SyncedRecord, noteTemplate: string, owns: (text: string) => boolean): boolean {
+	if ((!!rec.hash && hashText(text) === rec.hash) || owns(text)) return true;
+	return !!noteTemplate && !noteTemplate.includes('freshrss_id'); // a template without the id: the path is all we have
+}
+
 const CHECKPOINT_EVERY = 25;
 const MARK = '\u0001';
 
@@ -114,6 +143,8 @@ export async function syncItems(
 	const fixedFolder = templated || force ? '' : await vault.ensureFolder(settings.folder);
 	const outKey = outputKey(settings);
 	let changed = 0;
+	forgetLostPaths(synced, (p) => vault.isNote(p));
+	const claim = claimer(synced);
 	const checkpoint = async () => { if (onCheckpoint && ++changed % CHECKPOINT_EVERY === 0) await onCheckpoint(); };
 	for (const it of items) {
 		if (cancelled?.()) break;
@@ -129,9 +160,10 @@ export async function syncItems(
 			}
 			if (prev && (!prev.path || !vault.isNote(prev.path))) {
 				// Deleted or moved, maybe while Obsidian was closed (or the note has not arrived from another device yet).
-				const found = await vault.findNote?.(key, urls);
+				const found = await backAgain(prev, vault, (t) => ownsNote(t, key, urls)) ?? await vault.findNote?.(key, urls);
 				if (!found) { r.skipped++; continue; }
-				prev = synced[key] = { ...prev, path: found };
+				prev = synced[key] = { ...prev, path: found, was: undefined };
+				claim(found, key);
 			}
 			if (prev && keep && !force) { r.skipped++; continue; } // keeps the user's edits, needs no reading
 			const fp = itemFingerprint(it), sig = `${fp}|${outKey}`;
@@ -143,15 +175,15 @@ export async function syncItems(
 				if (!force && prev.kept === sig && (edited || !prev.hash)) { r.skipped++; continue; } // left alone before
 			}
 			const vars = itemVariables(it, htmlToMd, settings.tagPrefix); // converts the HTML: only for notes we may write
-			if (prev?.text && !vars.content) {
-				if (force) throw new Error('FreshRSS no longer has the article text, and it would be lost, so the note was not changed');
+			if (!vars.content && (force ? prev?.text !== false : prev?.text)) { // forced and no record of the text: the note may have it
+				if (force) throw new Error('FreshRSS has no text for this article, and text in the note could be lost, so the note was not changed');
 				r.skipped++;
 				continue;
 			}
 			let path = prev?.path ?? '';
 			if (!prev) {
 				const found = await vault.findNote?.(key, urls); // e.g. after "Start over": the note may have been moved or renamed
-				if (found) { path = found; prev = { path, fp: '' }; }
+				if (found) { path = found; prev = { path, fp: '' }; claim(path, key); }
 				else {
 					if (cancelled?.()) break;
 					const folder = templated ? await vault.ensureFolder(itemFolder(settings.folder, vars)) : fixedFolder;
@@ -160,7 +192,7 @@ export async function syncItems(
 					const want = joinPath(folder, noteFileName(vars, settings.fileNameTemplate));
 					path = want;
 					for (let n = 1; await vault.exists(path); n++) {
-						if (ownsNote(await vault.read(path), key, urls)) { prev = { path, fp: '' }; break; }
+						if (ownsNote(await vault.read(path), key, urls)) { prev = { path, fp: '' }; claim(path, key); break; }
 						path = want.replace(/\.md$/, n === 1 ? ` (${key}).md` : ` (${key}-${n}).md`);
 					}
 				}
