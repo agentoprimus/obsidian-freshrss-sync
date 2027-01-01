@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { checkTail, joinOwn, splitOwn } from '../src/core/own';
 import { FreshRSSClient, FreshRSSError, labelStream, shortId, STARRED } from '../src/core/api';
 import { cleanAuthor, itemLabels, itemVariables, noteFileName, noteText } from '../src/core/note';
 import { hashText } from '../src/core/text';
@@ -37,6 +38,9 @@ function memVault() {
 }
 
 const settings = { folder: 'FreshRSS', updateMode: 'create-once' as const, fileNameTemplate: '', noteTemplate: '', tagPrefix: '' };
+
+/** An edit inside our part of the note: right after the properties. */
+const inside = (t: string, words: string) => t.replace(/\n---\n/, (m) => `${m}${words}\n`);
 
 test('shortId and labels', () => {
 	assert.equal(shortId(item().id), '000662975f0473e3');
@@ -233,18 +237,18 @@ test('edited notes are never overwritten; undoing the edit or the discard comman
 	const v = memVault(), s: Rec = {};
 	await run(v, s, [item()]);
 	const orig = v.files.get(P)!;
-	v.files.set(P, orig + 'my edit');
+	v.files.set(P, inside(orig, 'my edit'));
 	let r = await run(v, s, [label('A')]);
 	assert.deepEqual([r.kept, r.updated], [1, 0]);
 	r = await run(v, s, [label('A')]);
 	assert.deepEqual([r.kept, r.skipped], [0, 1]); // reported once
 	v.files.set(P, orig);
 	assert.equal((await run(v, s, [label('A')])).updated, 1);
-	v.files.set(P, v.files.get(P)! + 'edit 2');
+	v.files.set(P, inside(v.files.get(P)!, 'edit 2'));
 	v.files.set('Essay.md', `---\nfreshrss_id: "${K}"\n---\nmy essay`); // no url: not certainly this article's note
 	assert.match((await run(v, s, [label('B')], upd, 'Essay.md')).errors[0], /does not belong/);
 	assert.match((await run(v, s, [label('B', { summary: undefined })], upd, P)).errors[0], /could be lost/);
-	assert.match(v.files.get(P)!, /edit 2$/);
+	assert.match(v.files.get(P)!, /\nedit 2\n/);
 	assert.equal((await run(v, s, [label('B')], upd, P)).updated, 1);
 	assert.doesNotMatch(v.files.get(P)!, /edit 2/);
 });
@@ -384,7 +388,7 @@ test('pictures: nothing is loaded when off, for edited notes, or for existing no
 	const v = memVault(), p = picPort(), rec: Record<string, SyncedRecord> = {};
 	await picSync(1, false, 'update', rec, v, p);
 	await picSync(2, true, 'create-once', rec, v, p);
-	const path = [...v.files.keys()][0] as string, mine = firstNote(v.files) + '\nmy words';
+	const path = [...v.files.keys()][0] as string, mine = inside(firstNote(v.files), 'my words');
 	v.files.set(path, mine);
 	assert.equal((await picSync(2, true, 'update', rec, v, p)).kept, 1);
 	assert.deepEqual([p.loads.length, firstNote(v.files)], [0, mine]);
@@ -405,11 +409,11 @@ test('pictures: switched on for existing notes, off again, and records lost in b
 test('pictures: edited or stopped while they are loaded', async () => {
 	for (const what of ['edit', 'stop']) {
 		const v = memVault(), rec: Record<string, SyncedRecord> = {}; let stop = false, hit = 0;
-		const p = picPort(() => { hit++; const [k, t] = [...v.files][0] as [string, string]; if (what === 'edit') v.files.set(k, t + 'my words'); else stop = true; });
+		const p = picPort(() => { hit++; const [k, t] = [...v.files][0] as [string, string]; if (what === 'edit') v.files.set(k, inside(t, 'my words')); else stop = true; });
 		assert.equal((await picSync(1, true, 'update', rec, v, p, () => stop)).created, 1);
 		assert.equal(hit, 1);
 		const r = await picSync(1, true, 'update', rec, v, p);
-		if (what === 'edit') assert.ok(r.updated === 0 && firstNote(v.files).endsWith('my words'));
+		if (what === 'edit') assert.ok(r.updated === 0 && firstNote(v.files).includes('\nmy words\n'));
 		else assert.ok(r.pictures === 0 && /-pic/.test(firstNote(v.files)));
 	}
 });
@@ -440,7 +444,7 @@ test('pictures: none for a template without the article text; an edited note is 
 	const load = p.load; p.load = async () => { throw new Error('down'); };
 	await picSync(1, true, 'create-once', rec, v, p);
 	p.load = load; for (const k of Object.keys(rec)) rec[k]!.pics = [0, 0];
-	const path = [...v.files.keys()][0] as string, mine = firstNote(v.files) + 'mine'; v.files.set(path, mine);
+	const path = [...v.files.keys()][0] as string, mine = inside(firstNote(v.files), 'mine'); v.files.set(path, mine);
 	await picSync(1, true, 'create-once', rec, v, p);
 	assert.deepEqual([p.loads.length, firstNote(v.files)], [0, mine]);
 	await syncItems([item({ summary: { content: picHtml } })], { ...settings, savePictures: true, noteTemplate: '{{title}}' }, {}, memVault().port, picMd, undefined, undefined, undefined, false, p);
@@ -458,4 +462,51 @@ test('review 2: late pictures also when the article is no longer in the list, an
 		assert.match(firstNote(v.files), /-pic[0-9a-z]{14}\.png/, String(lost));
 		assert.equal(v.files.size, 1);
 	}
+});
+
+test('own text below a note: found by the hash of our part, put back after one empty line', () => {
+	const ours = '---\nid: 1\n---\n# T\n\n> quote\n\nlast line\n', h = hashText(ours);
+	for (const tail of ['', '\n', 'mine', '\nmine\n', '\n\n\n## Mine\n\n- a\n', '---\nx\n---', '\n![[my.png]]']) {
+		const o = splitOwn(ours + tail, h);
+		assert.equal((o?.ours ?? '') + (o?.tail ?? ''), ours + tail); assert.equal(hashText(o!.ours), h); assert.equal(o!.tail.trim(), tail.trim());
+		const c = splitOwn((ours + tail).replace(/\n/g, '\r\n'), h); assert.equal(c!.tail.trim(), tail.trim().replace(/\n/g, '\r\n'));
+		const next = joinOwn('new\n\n', o!.tail); // stays the same from now on
+		if (tail.trim()) { assert.match(next, /^new\n\n/); assert.ok(next.endsWith(tail)); assert.equal(joinOwn('new\n', splitOwn(next, hashText('new'))!.tail), next); } else assert.equal(next, 'new\n\n');
+	}
+	for (const bad of ['x' + ours + 'mine', ours.replace('quote', 'quotes') + 'mine', ours.trimEnd() + ' mine', 'mine', '', ours.slice(0, 20)]) assert.equal(splitOwn(bad, h), null, bad);
+	// Records of two devices differ: what a newer sync wrote is not the user's.
+	const own = { ours: 'a\n', tail: '\n> b\n' };
+	assert.deepEqual(checkTail(own, 'a\n\n> b\n\n> c\n'), { ours: 'a\n\n> b\n', tail: '' });
+	assert.equal(checkTail(own, 'a\n\n> c\n\n> b\n'), null);
+	assert.deepEqual(checkTail(own, 'a\n\n> c\n'), own);
+});
+
+const STEP = (v: ReturnType<typeof memVault>, rec: Rec, n: number, discard?: string) =>
+	run(v, rec, [item({ summary: { content: '<p>step ' + n + '</p>' } })], upd, discard);
+
+test('own text below a note stays through every update; also if an older version had stopped at it', async () => {
+	let seed = 7; const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+	const words = ['mine', '- [ ] task', '', '> my quote', '```\ncode\n```', '# My heading', 'ä 😀 ', '![[own.png]]', '---', '\tindented'];
+	for (let round = 0; round < 60; round++) {
+		const v = memVault(), rec: Record<string, SyncedRecord> = {};
+		await STEP(v, rec, 0);
+		let tail = '';
+		for (let step = 1; step < 6; step++) {
+			if (rnd(3)) { const add = '\nthought ' + round + '\n' + Array.from({ length: 1 + rnd(4) }, () => words[rnd(words.length)]).join('\n') + (rnd(2) ? '\n' : ' my end'); tail += add; v.files.set(P, v.files.get(P)! + add); }
+			if (!rnd(5)) rec[K] = { ...rec[K], kept: 'left alone by an older version' };
+			const r = await STEP(v, rec, step), now = v.files.get(P)!;
+			assert.deepEqual([r.updated, r.kept, r.errors], [1, 0, []], now);
+			assert.ok(now.trimEnd().endsWith(tail.trimEnd()), `round ${round}: ${JSON.stringify([now.slice(-200), tail])}`);
+			assert.ok(now.includes('step ' + step) && !now.includes('step ' + (step - 1)), now);
+			assert.equal(now.split('freshrss_id:').length, 2, now);
+			assert.equal((await STEP(v, rec, step)).updated, 0); assert.equal(v.files.get(P), now);
+		}
+	}
+	// A change in our part as well: the note is left alone. Discarding removes both.
+	const v = memVault(), rec: Record<string, SyncedRecord> = {};
+	await STEP(v, rec, 0);
+	const both = inside(v.files.get(P)!, 'here') + '\nand there'; v.files.set(P, both);
+	assert.deepEqual([(await STEP(v, rec, 1)).kept, v.files.get(P)], [1, both]);
+	assert.equal((await STEP(v, rec, 1, P)).updated, 1);
+	assert.doesNotMatch(v.files.get(P)!, /here|and there/);
 });

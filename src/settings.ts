@@ -82,7 +82,7 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 					.addText((t) => t.setValue(String(s.sinceDays)).onChange(async (v) => { s.sinceDays = Math.max(0, parseInt(v) || 0); await save(); })) },
 				{ name: 'Folder', desc: 'Created if missing. Can use variables, e.g. FreshRSS/{{feed_title}} or FreshRSS/{{published_year}}.', render: (st) => st
 					.addText((t) => t.setValue(s.folder).onChange(async (v) => { s.folder = v.trim(); await save(); })) },
-				{ name: 'When an article changes in FreshRSS', desc: '"Keep my note" does not change a note after it is created. "Update the note" rewrites it when the article, its labels or your template change, unless you edited the note: then it is left alone. Notes you delete are not created again.', render: (st) => st
+				{ name: 'When an article changes in FreshRSS', desc: '"Keep my note" does not change a note after it is created. "Update the note" rewrites it when the article, its labels or your template change, and keeps what you wrote below it. If you edited anything else in the note, it is left alone. Notes you delete are not created again.', render: (st) => st
 					.addDropdown((d) => d.addOptions({ 'create-once': 'Keep my note', update: 'Update the note' })
 						.setValue(s.updateMode).onChange(async (v) => { s.updateMode = v as UpdateMode; await save(); })) },
 				{ name: 'Save pictures in the vault', desc: 'Saves the pictures in new and updated notes as files, so they are there offline and after the website is gone. They go where Obsidian puts your attachments. The plugin loads them from the websites they are on. What cannot be loaded keeps its web address; if a site does not answer, the plugin tries again later.', render: (st) => st
