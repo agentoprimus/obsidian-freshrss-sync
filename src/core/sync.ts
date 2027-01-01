@@ -2,6 +2,7 @@
 import type { GReaderItem } from './types';
 import { shortId } from './api';
 import { itemFingerprint, itemLabels, itemVariables, noteFileName, noteText, type HtmlToMarkdown } from './note';
+import { findPictures, PictureSaver, sameEitherWay, isDue, type Pending, type PicturePort } from './pictures';
 import { hashText, renderTemplate, sameText, sanitizeFileName } from './text';
 
 export type UpdateMode = 'create-once' | 'update';
@@ -12,6 +13,7 @@ export interface SyncSettings {
 	fileNameTemplate: string;
 	noteTemplate: string;
 	tagPrefix: string;
+	savePictures?: boolean; // save the pictures of the notes in the vault
 }
 
 /** What the plugin remembers per synced item (kept in plugin data). Fields marked optional are missing in records written before 0.4.0. */
@@ -21,6 +23,7 @@ export interface SyncedRecord {
 	fp: string; // fingerprint of the item when the note was last written
 	signature?: string; // fp + output settings: changes when either changes
 	hash?: string; // hash of the text we last wrote; a different text on disk means the user edited the note
+	pics?: Pending; // pictures are missing that may come later
 	kept?: string; // signature of the change we did not apply because the user edited the note
 	text?: boolean; // the note has the article text
 }
@@ -41,6 +44,8 @@ export interface SyncResult {
 	created: number;
 	updated: number;
 	skipped: number;
+	pictures?: number; // saved in the vault
+	picturesFailed?: number;
 	kept: number; // changed in FreshRSS, but the user edited the note
 	errors: string[];
 	failed: string[]; // short ids of the articles in errors
@@ -73,8 +78,8 @@ function joinPath(folder: string, name: string): string {
 }
 
 /** Short stable hash (djb2) of the settings that change a note's text. */
-export function outputKey(s: Pick<SyncSettings, 'noteTemplate' | 'tagPrefix'>): string {
-	const str = `${s.noteTemplate}\u0000${s.tagPrefix}`;
+export function outputKey(s: Pick<SyncSettings, 'noteTemplate' | 'tagPrefix' | 'savePictures'>): string {
+	const str = `${s.noteTemplate}\u0000${s.tagPrefix}${s.savePictures ? '\u0000pictures' : ''}`; // nothing added when off: existing notes keep their signature
 	let h = 5381;
 	for (let i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) >>> 0;
 	return h.toString(36);
@@ -143,6 +148,22 @@ async function backAgain(prev: SyncedRecord, vault: VaultPort, ours: (text: stri
 const CHECKPOINT_EVERY = 25;
 const MARK = '\u0001';
 
+/** Pictures that could not be loaded earlier: another try, unless the user has edited the note. null = the plugin was switched off. */
+async function latePictures(rec: SyncedRecord, vault: VaultPort, pictures: PictureSaver, article: string | null, cancelled?: () => boolean): Promise<SyncedRecord | null> {
+	const old = await vault.read(rec.path);
+	if (hashText(old) !== rec.hash) return { ...rec, pics: undefined };
+	const text = await pictures.localize(old, rec.path, article);
+	if (cancelled?.()) return null;
+	stillThere(vault, rec.path);
+	if (text !== old && !(await vault.replace(rec.path, text, rec.hash))) return { ...rec, pics: undefined };
+	const now: SyncedRecord = { ...rec, hash: hashText(text), pics: pictures.pending(rec.pics) };
+	return now;
+}
+
+function stillThere(vault: VaultPort, path: string): void {
+	if (!vault.isNote(path)) throw new Error('the note was moved or deleted while its pictures were loaded; the next sync goes on');
+}
+
 export async function syncItems(
 	items: GReaderItem[],
 	settings: SyncSettings,
@@ -152,9 +173,20 @@ export async function syncItems(
 	onCheckpoint?: () => Promise<void>, // called every 25 changes, so an interrupted sync keeps its records
 	cancelled?: () => boolean, // the plugin was switched off
 	discardEditsIn?: string, // the user asked to replace this note, edits included; items must hold only its article
-	discardAnyway = false // also if we cannot tell whether article text is lost
+	discardAnyway = false, // also if we cannot tell whether article text is lost
+	picturePort?: PicturePort,
+	trusted = '' // the server's address
 ): Promise<SyncResult> {
 	const r: SyncResult = { created: 0, updated: 0, skipped: 0, kept: 0, errors: [], failed: [] };
+	const pictures = settings.savePictures && picturePort ? new PictureSaver(picturePort, trusted, cancelled) : null;
+	const seen = new Set<string>();
+	const sameNote = (a: string, b: string, date = '') => (pictures ? sameText(sameEitherWay(a), sameEitherWay(b), date) : sameText(a, b, date));
+	/** "Keep my note", and the record was lost, for example because the app was closed during a sync: pictures may still be missing. */
+	const asFound = async (path: string, vars: Record<string, string>): Promise<Partial<SyncedRecord>> => {
+		const text = pictures ? await vault.read(path) : '';
+		return findPictures(text).length && sameNote(text, noteText({ ...vars, synced_date: MARK }, settings.noteTemplate), MARK) ? { hash: hashText(text), pics: [0, 0] } : {};
+	};
+	const known = (t: string) => (pictures ? pictures.known(t) : t); // with the pictures that are here already
 	const templated = settings.folder.includes('{{');
 	const force = discardEditsIn !== undefined;
 	const keep = settings.updateMode === 'create-once';
@@ -168,6 +200,7 @@ export async function syncItems(
 		if (cancelled?.()) break;
 		try {
 			const key = shortId(it.id), urls = itemUrls(it);
+			seen.add(key);
 			let prev: SyncedRecord | undefined = synced[key];
 			if (force) {
 				// Only a note that certainly belongs to this article: the one we recorded, or one with the same id and url.
@@ -183,6 +216,11 @@ export async function syncItems(
 				if (!found) { r.skipped++; continue; }
 				prev = synced[key] = { ...prev, path: found, was: undefined };
 				claim(found, key);
+			}
+			if (prev?.hash && pictures && !force && isDue(prev.pics)) {
+				const now = await latePictures(prev, vault, pictures, '', cancelled);
+				if (!now) break;
+				prev = synced[key] = now;
 			}
 			if (prev && keep && !force) { r.skipped++; continue; } // keeps the user's edits, needs no reading
 			const fp = itemFingerprint(it), sig = `${fp}|${outKey}`;
@@ -216,7 +254,8 @@ export async function syncItems(
 					}
 				}
 				if (prev && keep) {
-					synced[key] = { path, fp };
+					synced[key] = { path, fp, ...await asFound(path, vars) };
+					seen.delete(key); // missing pictures: in the last pass
 					r.skipped++;
 					await checkpoint();
 					continue;
@@ -224,8 +263,8 @@ export async function syncItems(
 				if (prev) current = await vault.read(path);
 			}
 			// The text as we would write it, apart from the sync date. Starring is not a change (see "Unstar after syncing"), so either state counts.
-			const matches = (...starred: string[]) => starred.some((s) =>
-				sameText(current, noteText({ ...vars, is_starred: s, synced_date: MARK }, settings.noteTemplate), MARK));
+			const matches = (same: typeof sameText = sameNote) => ['true', 'false'].some((s) =>
+				same(current, noteText({ ...vars, is_starred: s, synced_date: MARK }, settings.noteTemplate), MARK));
 			// Written before 0.4.0 and labelled since: with those labels left out, the old fingerprint and text both match.
 			const beforeLabels = () => !edited && itemLabels(it).some((_, i, all) => {
 				const less = { ...it, categories: (it.categories ?? []).filter((c) => !all.slice(all.length - 1 - i).some((l) => c.endsWith('/label/' + l))) };
@@ -233,7 +272,7 @@ export async function syncItems(
 				const old = itemVariables(less, htmlToMd, settings.tagPrefix);
 				return ['true', 'false'].some((s) => sameText(current, noteText({ ...old, is_starred: s, synced_date: MARK }, settings.noteTemplate), MARK));
 			});
-			if (prev && (!prev.hash || edited) && !force && !matches('true', 'false') && !beforeLabels()) {
+			if (prev && (!prev.hash || edited) && !force && !matches() && !beforeLabels()) {
 				// The user edited this note, or we can't tell (written by a version before 0.4.0, or just found again): never overwrite it.
 				// What we would write now is recognised above: an interrupted sync, or a note from another device.
 				if (edited ? prev.signature !== sig : prev.fp !== fp) r.kept++; else r.skipped++;
@@ -241,12 +280,28 @@ export async function syncItems(
 				continue;
 			}
 			if (cancelled?.()) break;
-			const text = noteText(vars, settings.noteTemplate);
-			const record: SyncedRecord = { path, fp, signature: sig, hash: hashText(text), text: !!vars.content };
+			let pics = prev?.pics;
+			if (pictures && prev) { // before anything is written
+				await pictures.localize(noteText(vars, settings.noteTemplate), path);
+				if (cancelled?.()) break;
+				stillThere(vault, path);
+				pics = pictures.pending();
+			}
+			const text = known(noteText(vars, settings.noteTemplate));
+			const record: SyncedRecord = { path, fp, signature: sig, hash: hashText(text), text: !!vars.content, ...(pics ? { pics } : {}) };
 			if (!prev) {
 				await vault.create(path, text);
+				if (pictures) {
+					// Only now, because Obsidian can place attachments next to a note only when the note is there.
+					synced[key] = { ...record, pics: [0, 0] }; // interrupted: the next sync goes on
+					const full = await pictures.localize(text, path);
+					if (cancelled?.()) { r.created++; break; }
+					stillThere(vault, path);
+					if (full === text || await vault.replace(path, full, hashText(text))) { record.hash = hashText(full); record.pics = pictures.pending(); }
+					else record.kept = sig; // the user was faster
+				}
 				r.created++;
-			} else if (!force && matches('true', 'false')) { // nothing to write
+			} else if (!force && matches((a, b, d) => sameText(a, known(b), d))) { // nothing to write
 				record.hash = hashText(current);
 				r.skipped++;
 			} else if (await vault.replace(path, text, hashText(current))) {
@@ -263,5 +318,17 @@ export async function syncItems(
 			r.failed.push(shortId(it.id));
 		}
 	}
+	// Pictures of notes whose article was not in the list this time, for example because it is no longer starred.
+	if (pictures && !force) for (const id of Object.keys(synced)) {
+		if (cancelled?.()) break;
+		const rec = synced[id];
+		if (!rec || seen.has(id) || !rec.hash || !rec.path || !isDue(rec.pics) || !vault.isNote(rec.path)) continue;
+		try {
+			const now = await latePictures(rec, vault, pictures, '', cancelled);
+			if (now && synced[id] === rec) synced[id] = now; // not over a newer record from another device
+		} catch (err) { r.errors.push(`${rec.path}: ${(err as Error).message}`); }
+	}
+	r.pictures = pictures?.saved;
+	r.picturesFailed = pictures?.failed;
 	return r;
 }

@@ -14,6 +14,7 @@ export interface PluginSettings {
 	sinceDays: number;
 	folder: string;
 	updateMode: UpdateMode;
+	savePictures: boolean;
 	fileNameTemplate: string;
 	noteTemplateFile: string;
 	tagPrefix: string;
@@ -33,6 +34,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	sinceDays: 0,
 	folder: 'FreshRSS',
 	updateMode: 'create-once',
+	savePictures: false,
 	fileNameTemplate: DEFAULT_FILENAME_TEMPLATE,
 	noteTemplateFile: '',
 	tagPrefix: '',
@@ -59,7 +61,7 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 		return [
 			{ heading: 'Connection', rows: [
 				{ name: 'API access', desc: 'In FreshRSS, allow API access (Settings > Authentication) and set an API password (Settings > Profile). ' +
-					'The API password is stored in this plugin\'s data file in your vault. The plugin only talks to the server you enter.', render: () => {} },
+					'The API password is stored in this plugin\'s data file in your vault. The plugin only talks to the server you enter (with "Save pictures in the vault", also to the websites the pictures are on).', render: () => {} },
 				{ name: 'Server URL', desc: 'The address you open FreshRSS at, e.g. https://rss.example.com or https://example.com/FreshRSS/p.', render: (st) => st
 					.addText((t) => t.setPlaceholder('https://rss.example.com').setValue(s.serverUrl).onChange(async (v) => {
 						s.serverUrl = normalizeServerUrl(v).replace(/\/api\/greader\.php$/i, '').replace(/\/i$/i, ''); s.auth = null; await save();
@@ -83,6 +85,8 @@ export class FreshRSSSettingTab extends PluginSettingTab {
 				{ name: 'When an article changes in FreshRSS', desc: '"Keep my note" does not change a note after it is created. "Update the note" rewrites it when the article, its labels or your template change, unless you edited the note: then it is left alone. Notes you delete are not created again.', render: (st) => st
 					.addDropdown((d) => d.addOptions({ 'create-once': 'Keep my note', update: 'Update the note' })
 						.setValue(s.updateMode).onChange(async (v) => { s.updateMode = v as UpdateMode; await save(); })) },
+				{ name: 'Save pictures in the vault', desc: 'Saves the pictures in new and updated notes as files, so they are there offline and after the website is gone. They go where Obsidian puts your attachments. The plugin loads them from the websites they are on. What cannot be loaded keeps its web address; if a site does not answer, the plugin tries again later.', render: (st) => st
+					.addToggle((t) => t.setValue(s.savePictures).onChange(async (v) => { s.savePictures = v; await save(); })) },
 				{ name: 'Sync when Obsidian starts', render: (st) => st.addToggle((t) => t.setValue(s.syncOnStartup).onChange(async (v) => { s.syncOnStartup = v; await save(); })) },
 				{ name: 'Sync every N minutes', desc: 'Syncs in the background while Obsidian is open. 0 = off, minimum 5. A notice appears only when notes were added or changed.', render: (st) => st
 					.addText((t) => t.setPlaceholder('0').setValue(String(s.autoSyncMinutes)).onChange(async (v) => {

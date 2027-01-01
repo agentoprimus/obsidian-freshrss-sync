@@ -2,6 +2,7 @@ import { htmlToMarkdown, normalizePath, Notice, Plugin, requestUrl, TFile, TFold
 import { FreshRSSClient, FreshRSSError, LabelError, labelStream, shortId, STARRED } from './core/api';
 import { isStillOurs, mergeItems, parseList, ownsNote, syncItems, type SyncedRecord, type VaultPort } from './core/sync';
 import { hashText } from './core/text';
+import { picturePort } from './picture-port';
 import type { HttpFn } from './core/types';
 import { DEFAULT_SETTINGS, FreshRSSSettingTab, type PluginSettings } from './settings';
 
@@ -262,8 +263,8 @@ export default class FreshRSSSyncPlugin extends Plugin {
 			}
 			const port = this.vaultPort();
 			const r = await syncItems(mergeItems(lists), {
-				folder: s.folder, updateMode: s.updateMode, fileNameTemplate: s.fileNameTemplate, noteTemplate, tagPrefix: s.tagPrefix,
-			}, s.synced, port, htmlToMarkdown, () => this.checkpoint(), () => this.unloaded, discard?.path, !!discard && this.insist.path === discard.path && Date.now() - this.insist.at < 60_000);
+				folder: s.folder, updateMode: s.updateMode, fileNameTemplate: s.fileNameTemplate, noteTemplate, tagPrefix: s.tagPrefix, savePictures: s.savePictures,
+			}, s.synced, port, htmlToMarkdown, () => this.checkpoint(), () => this.unloaded, discard?.path, !!discard && this.insist.path === discard.path && Date.now() - this.insist.at < 60_000, s.savePictures ? picturePort(this.app) : undefined, s.serverUrl);
 			if (discard) this.insist = { path: r.errors.some((e) => e.includes('run the command again')) ? discard.path : '', at: Date.now() };
 			if (this.unloaded) { notice?.hide(); return; }
 			await this.saveSettings(); // before unstarring: the records are then the only trace of which articles have a note
@@ -278,7 +279,7 @@ export default class FreshRSSSyncPlugin extends Plugin {
 				}
 			}
 			r.errors.push(...labelErrors);
-			const msg = `FreshRSS: ${r.created} new, ${r.updated} updated, ${r.skipped} unchanged` + (unstarred ? `, ${unstarred} unstarred` : '') + (r.kept ? `, ${r.kept} changed in FreshRSS but left alone because the note has (or may have) your edits` : '') + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.') + (labelErrors[0] ? ` ${labelErrors[0]}` : '');
+			const msg = `FreshRSS: ${r.created} new, ${r.updated} updated, ${r.skipped} unchanged` + (unstarred ? `, ${unstarred} unstarred` : '') + (r.kept ? `, ${r.kept} changed in FreshRSS but left alone because the note has (or may have) your edits` : '') + (r.pictures ? `, ${r.pictures} pictures saved` : '') + (r.picturesFailed ? `, ${r.picturesFailed} pictures not available` : '') + (r.errors.length ? `, ${r.errors.length} failed (see console)` : '.') + (labelErrors[0] ? ` ${labelErrors[0]}` : '');
 			r.errors.forEach((e) => console.error('[freshrss-sync]', e));
 			notice?.hide();
 			if (!quiet || r.created || r.updated || r.kept || (r.errors.length && r.errors.join('\n') !== this.lastQuietError)) new Notice(discard && r.errors[0] ? `FreshRSS: ${r.errors[0]}` : msg, 8000);
