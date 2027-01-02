@@ -329,7 +329,7 @@ export async function syncItems(
 				r.updated++;
 			} else { // edited while we were working
 				synced[key] = { ...prev, path, kept: sig, unclear: undefined };
-				r.kept++;
+				r.kept++; r.failed.push(key); // without its star the article would leave the list, and the update would never come
 				continue;
 			}
 			synced[key] = record;

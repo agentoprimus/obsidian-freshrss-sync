@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import './faults';
+import './faults-own';
+import './unsaved';
 import { checkTail, joinOwn, splitOwn } from '../src/core/own';
 import { FreshRSSClient, FreshRSSError, labelStream, shortId, STARRED } from '../src/core/api';
 import { cleanAuthor, itemLabels, itemVariables, noteFileName, noteText } from '../src/core/note';

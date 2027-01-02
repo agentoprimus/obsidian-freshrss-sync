@@ -1,7 +1,7 @@
 import { htmlToMarkdown, normalizePath, Notice, Plugin, requestUrl, TFile, TFolder } from 'obsidian';
 import { FreshRSSClient, FreshRSSError, LabelError, labelStream, shortId, STARRED } from './core/api';
 import { isStillOurs, mergeItems, parseList, ownsNote, syncItems, type SyncedRecord, type VaultPort } from './core/sync';
-import { hashText } from './core/text';
+import { replaceNote, saveOpen } from './replace-note';
 import { picturePort } from './picture-port';
 import type { HttpFn } from './core/types';
 import { DEFAULT_SETTINGS, FreshRSSSettingTab, type PluginSettings } from './settings';
@@ -188,11 +188,7 @@ export default class FreshRSSSyncPlugin extends Plugin {
 				return f instanceof TFile ? vault.read(f) : '';
 			},
 			create: async (p, text) => { await vault.create(normalizePath(p), text); },
-			replace: async (p, text, expectedHash) => {
-				let ok = false;
-				await vault.process(file(p), (cur) => { ok = hashText(cur) === expectedHash; return ok ? text : cur; });
-				return ok;
-			},
+			replace: async (p, text, expectedHash) => replaceNote(this.app, file(p), text, expectedHash),
 		};
 	}
 
@@ -262,6 +258,7 @@ export default class FreshRSSSyncPlugin extends Plugin {
 				}
 			}
 			const port = this.vaultPort();
+			if (discard) await saveOpen(this.app, discard.path);
 			const r = await syncItems(mergeItems(lists), {
 				folder: s.folder, updateMode: s.updateMode, fileNameTemplate: s.fileNameTemplate, noteTemplate, tagPrefix: s.tagPrefix, savePictures: s.savePictures,
 			}, s.synced, port, htmlToMarkdown, () => this.checkpoint(), () => this.unloaded, discard?.path, !!discard && this.insist.path === discard.path && Date.now() - this.insist.at < 60_000, s.savePictures ? picturePort(this.app) : undefined, s.serverUrl);
